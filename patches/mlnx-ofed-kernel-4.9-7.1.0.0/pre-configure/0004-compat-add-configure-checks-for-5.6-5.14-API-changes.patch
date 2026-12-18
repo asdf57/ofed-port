@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: asdf57 <53836417+asdf57@users.noreply.github.com>
 Date: Fri, 18 Dec 2026 17:43:17 -0500
-Subject: [PATCH 4/5] compat: add configure checks for 5.6-5.14 API changes
+Subject: [PATCH 4/6] compat: add configure checks for 5.6-5.14 API changes
 
 HAVE_GET_USER_PAGES_REMOTE_7_PARAMS_NO_TASK (5.9, task_struct arg dropped)
 HAVE_PROC_OPS_STRUCT (5.6, proc_create_data takes struct proc_ops)

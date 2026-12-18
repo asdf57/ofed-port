@@ -57,6 +57,19 @@ Module.symvers, so unresolved-symbol warnings aren't meaningful until a full ker
 (make exit 2 comes only from the build_py_scripts target needing `python`, which doesn't matter
 on Debian.)
 
+## Userspace on bookworm (apt simulation, debian10 bundle 4.9-7.1.0.0)
+- Default MLNX_LIBS set: apt picks bookworm's rdma-core 44.0 (libibverbs1, ibverbs-providers, rdma-core,
+  librdmacm1...) over OFED's legacy 41mlnx1, but still installs OFED's legacy libmlx4-1
+  (libmlx4-rdmav2.so), which rdma-core 44's libibverbs can't load, so CX3 Pro verbs break.
+  Focal never hit this because focal's rdma-core (28) is older than 41mlnx1.
+- UPSTREAM_LIBS set (mlnxofedinstall --upstream-libs): rdma-core 50mlnx1 is newer than bookworm's 44,
+  so OFED wins; its ibverbs-providers contains libmlx4-rdmav25.so. Use this, plus an apt pin
+  (Pin-Priority >= 1001 on the OFED repo) so apt upgrades can't mix versions.
+- mstflint comes from bookworm (4.21) in both sets; mft 4.15.1 and kernel-mft-dkms 4.15.1 come from OFED.
+- MFT: OFED 4.9's installer removes any existing mft/kernel-mft-dkms and installs its bundled 4.15.1,
+  so a separate older MFT install step is most likely redundant (check
+  `dpkg -l mft kernel-mft-dkms` on the system).
+
 ## Open questions
 - Do the bookworm CX3 Pro nodes also need OFED mlx5 (CX4+ cards in the same box)? mlx5 on 5.15 is
   ~650 more errors.

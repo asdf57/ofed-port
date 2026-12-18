@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: asdf57 <53836417+asdf57@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 17:59:24 -0500
+Subject: [PATCH 6/6] compat: LB_CHECK_SYMBOL_EXPORT: trust Module.symvers when
+ present
+
+The macro fell back to grepping kernel sources for EXPORT_SYMBOL whenever
+the symbol was missing from Module.symvers. Since 5.11 irq_to_desc is
+exported only under CONFIG_KVM_BOOK3S_64_HV_MODULE, so the grep reported it
+exported on x86 and mlx4_en failed modpost with "irq_to_desc undefined".
+Only use the source grep when Module.symvers is missing.
+---
+ compat/config/build-linux.m4 | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/compat/config/build-linux.m4 b/compat/config/build-linux.m4
+index a6b3926..f0c4fbe 100644
+--- a/compat/config/build-linux.m4
++++ b/compat/config/build-linux.m4
+@@ -599,7 +599,13 @@ AC_DEFUN([LB_CHECK_SYMBOL_EXPORT],
+ [AC_MSG_CHECKING([if Linux was built with symbol $1 exported])
+ grep -q -E '[[[:space:]]]$1[[[:space:]]]' $LINUX_OBJ/$SYMVERFILE 2>/dev/null
+ rc=$?
+-if test $rc -ne 0; then
++# Module.symvers is authoritative when present. Only grep the sources when it is
++# missing: source EXPORT_SYMBOLs can be under #ifdef (e.g. irq_to_desc is exported
++# only for CONFIG_KVM_BOOK3S_64_HV_MODULE since 5.11) and give false positives.
++if test $rc -ne 0 && test -s $LINUX_OBJ/$SYMVERFILE; then
++	AC_MSG_RESULT([no])
++	$4
++elif test $rc -ne 0; then
+ 	export=0
+ 	for file in $2; do
+ 		grep -q -E "EXPORT_SYMBOL.*\($1\)" "$LINUX/$file" 2>/dev/null
+-- 
+2.56.1
+
