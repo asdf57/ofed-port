@@ -10,7 +10,8 @@ cp "$2" .config
   --enable DEBUG_INFO --enable DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT --enable DEBUG_INFO_REDUCED \
   --disable DEBUG_INFO_BTF --disable DEBUG_INFO_NONE \
   --set-str SYSTEM_TRUSTED_KEYS "" --set-str SYSTEM_REVOCATION_KEYS "" \
-  --disable MODULE_SIG_ALL --set-str LOCALVERSION "-bookwormcfg"
+  --disable MODULE_SIG_ALL --set-str MODULE_SIG_KEY "certs/signing_key.pem" \
+  --set-str LOCALVERSION "-bookwormcfg"
 make -s olddefconfig
 make -j"${3:-14}" bzImage modules
 echo "built $(make -s kernelrelease)"
