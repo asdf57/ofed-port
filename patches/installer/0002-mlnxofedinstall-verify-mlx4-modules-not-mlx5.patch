@@ -1,0 +1,13 @@
+--- a/mlnxofedinstall	2026-12-18 18:47:25.193357941 -0500
++++ b/mlnxofedinstall	2026-12-18 18:47:25.386359703 -0500
+@@ -937,7 +937,9 @@
+ );
+ 
+ ##
+-my %kernel_packages = ("$mlnX_ofed_kernel" => {'ko' => ["mlx5_ib", "mlx5_core"]},
++# This bundle's mlnx-ofed-kernel-dkms builds the mlx4 stack only (no mlx5, see
++# patches/mlnx-ofed-kernel-4.9-7.1.0.0/pre-configure/0007), so verify mlx4 modules.
++my %kernel_packages = ("$mlnX_ofed_kernel" => {'ko' => ["mlx4_ib", "mlx4_core"]},
+ 			"$knem" => {'ko' => ["knem"]},
+ 			"$kernel_mft" => {'ko' => ["mst_pci", "mst_pciconf"]},
+ 			"$ummunotify" => {'ko' => ["ummunotify"]},

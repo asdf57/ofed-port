@@ -1,0 +1,17 @@
+--- a/mlnxofedinstall	2026-12-18 18:40:36.006611072 -0500
++++ b/mlnxofedinstall	2026-12-18 18:40:36.025611247 -0500
+@@ -1043,6 +1043,14 @@
+ 	$libgfortran = "libgfortran3";
+ }
+ 
++# Debian 12 (bookworm) and later: OpenSSL 3, gfortran 12, and dpatch is gone
++# (nothing in this bundle builds with it at install time).
++if ($distro =~ /debian1[2-9]/) {
++	$libssl = "libssl3";
++	$libgfortran = "libgfortran5";
++	@required_debs = grep { $_ ne "dpatch" } @required_debs;
++}
++
+ if ($with_ovs_dpdk and ($arch !~ /x86_64|aarch64/ or $distro !~ /ubuntu18.04 | ubuntu20.04/x)) {
+ 	print YELLOW "\nWARNING: The '--ovs-dpdk' option is supported only on Ubuntu 18.04 or 20.04, x86_64 and aarch64. Disabling...", RESET "\n";
+ 	$with_ovs_dpdk = 0;
