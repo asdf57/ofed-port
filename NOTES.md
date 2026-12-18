@@ -26,5 +26,10 @@ in several packages, module-init-tools|kmod (fine).
 | 5.10.276 | medium (5.5-5.10 API changes) | EOL | Debian 11 ELTS, CIP SLTS 5.10 |
 | 5.15.227 | large | EOL | Ubuntu 22.04 kernel |
 
+## Requirement: kernel >= 5.13
+Required nftables features need kernel 5.13+. That rules out 5.4 and 5.10
+for production. Real candidates: 5.15 (Ubuntu 22.04 kernel lineage) and 6.1 (bookworm stock, LTS).
+5.4/5.10 trial builds are kept only as a baseline.
+
 ## Experiments
 - build/Dockerfile: bookworm toolchain (gcc 12) used for all trial builds.
