@@ -75,3 +75,26 @@ on Debian.)
   ~650 more errors.
 - Packaging: DKMS on the nodes (needs autotools if configure is regenerated there) vs prebuilt
   module debs per kernel.
+
+
+## 2026-12-18: end-to-end install on bookworm + 5.15 (VM)
+Bookworm cloud VM, kernel 5.15.227 built with Debian bookworm's config (`build/prep-kernel-debian.sh`,
+`make bindeb-pkg`). Bundle = stock debian10 4.9-7.1.0.0 + `build/make-bundle.sh`:
+- patched `mlnx-ofed-kernel-{dkms,utils}` (`4.9-OFED.4.9.7.1.0.1.bookworm1`, mlx4 stack only, patch 0007)
+- `mstflint` 4.14 rebuilt against libssl3 (stock one needs libssl1.1, absent on bookworm; OFED metapackages require it)
+- installer patch 0001: debian12 names (libssl3, libgfortran5, drop dpatch)
+- installer patch 0002: post-install module check uses mlx4_ib/mlx4_core (it checked mlx5)
+
+Command: `mlnxofedinstall --upstream-libs --skip-distro-check --force --without-iser-dkms --without-isert-dkms
+--without-srp-dkms --without-mlnx-nfsrdma-dkms --without-mlnx-nvme-dkms --without-mlnx-rdma-rxe-dkms` → passed.
+DKMS built on the node: mlnx-ofed-kernel (13 modules), kernel-mft-dkms 4.15.1, knem, rshim.
+After reboot: mlx_compat, ib_core, mlx4_core/en/ib, ib_ipoib, rdma_cm, ib_umad, knem load from updates/dkms
+(srcversion matches), no unknown-symbol errors; `mst start` loads mst_pci; libmlx4-rdmav25.so present.
+mlx4_core has num_vfs, probe_vf, port_type_array, msi_x. MFT 4.15.1 mlxconfig knows STEER_FORCE_VLAN.
+
+Not done / open:
+- iser/isert/srp (and nfsrdma/nvme/rxe) DKMS not ported: iser fails on 5.15 (`scsi_cmnd->request` removed).
+  Must be disabled with --without-* (mlnx-ofed-basic depends on iser/isert/srp; install still passed).
+- No CX3 Pro hardware test yet (QEMU cannot emulate mlx4): SR-IOV VFs, RoCE traffic, STEER_FORCE_VLAN.
+- mlx5 not built: a CX4+ card in the same node would lose mlx5_ib (in-tree mlx5_ib vs OFED ib_core).
+- DKMS modules are unsigned (matters only with Secure Boot / module.sig_enforce).
