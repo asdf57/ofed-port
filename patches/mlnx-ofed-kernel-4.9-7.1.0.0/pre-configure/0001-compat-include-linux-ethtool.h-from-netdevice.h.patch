@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: asdf57 <53836417+asdf57@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 17:43:17 -0500
+Subject: [PATCH 1/5] compat: include linux/ethtool.h from netdevice.h
+
+Since 5.13 netdevice.h no longer includes linux/ethtool.h. OFED 4.9 code
+(ib_addr.h, verbs.c, mlx4_en) relies on it for struct ethtool_link_ksettings,
+SPEED_*, ETH_RSS_HASH_* and struct ethtool_rx_flow_spec.
+---
+ include/linux/netdevice.h | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/include/linux/netdevice.h b/include/linux/netdevice.h
+index 26aa658..af97b56 100644
+--- a/include/linux/netdevice.h
++++ b/include/linux/netdevice.h
+@@ -5,6 +5,8 @@
+ #include <linux/kconfig.h>
+ 
+ #include_next <linux/netdevice.h>
++/* 5.13+ netdevice.h no longer pulls in ethtool.h; OFED 4.9 code relies on it. */
++#include <linux/ethtool.h>
+ 
+ /* supports eipoib flags */
+ #ifndef IFF_EIPOIB_VIF
+-- 
+2.56.1
+

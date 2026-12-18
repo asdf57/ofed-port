@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: asdf57 <53836417+asdf57@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 17:43:28 -0500
+Subject: [PATCH 304/304] BACKPORT: mlx4_en: __skb_frag_unref() takes a recycle
+ argument on 5.14+
+---
+ drivers/net/ethernet/mellanox/mlx4/en_rx.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/drivers/net/ethernet/mellanox/mlx4/en_rx.c b/drivers/net/ethernet/mellanox/mlx4/en_rx.c
+index b4449c5..deba936 100644
+--- a/drivers/net/ethernet/mellanox/mlx4/en_rx.c
++++ b/drivers/net/ethernet/mellanox/mlx4/en_rx.c
+@@ -630,10 +630,18 @@ static int mlx4_en_complete_rx_desc(struct mlx4_en_priv *priv,
+ fail:
+ 	while (nr > 0) {
+ 		nr--;
++#ifdef HAVE_SKB_FRAG_UNREF_2_PARAMS
++#ifndef CONFIG_COMPAT_LRO_ENABLED
++		__skb_frag_unref(skb_shinfo(skb)->frags + nr, false);
++#else
++		__skb_frag_unref(skb_frags_rx + nr, false);
++#endif
++#else
+ #ifndef CONFIG_COMPAT_LRO_ENABLED
+ 		__skb_frag_unref(skb_shinfo(skb)->frags + nr);
+ #else
+ 		__skb_frag_unref(skb_frags_rx + nr);
++#endif
+ #endif
+ 	}
+ 	return 0;
+-- 
+2.56.1
+

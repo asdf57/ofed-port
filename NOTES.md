@@ -33,3 +33,32 @@ for production. Real candidates: 5.15 (Ubuntu 22.04 kernel lineage) and 6.1 (boo
 
 ## Experiments
 - build/Dockerfile: bookworm toolchain (gcc 12) used for all trial builds.
+- build/prep-kernel.sh: kernel.org tree + Debian-like config + modules_prepare.
+- build/try-ofed.sh: configure + make the OFED kernel tree against a kernel (OFED_OPTS overrides modules).
+
+### Unpatched 4.9-7.1.0.0 trial builds (gcc 12, bookworm container)
+| Kernel | Full stack (core, mlx4, mlx5, ipoib) | mlx4-only (core, mlx4, mlx4_en, ipoib) |
+|---|---|---|
+| 5.4.302 | builds, 17 modules | - |
+| 5.10.276 | 33 errors | - |
+| 5.15.227 | 813 errors (~650 in mlx5 ethtool/fs) | 163 errors |
+| 6.1.195 | 2798 errors | 806 errors (compat headers clash with kref.h, sched/mm.h) |
+
+### Patched: 5.15 mlx4-only builds (2026-12-18)
+patches/mlnx-ofed-kernel-4.9-7.1.0.0, applied with build/apply-patches.sh:
+- pre-configure/0001-0005: ethtool.h include, uninitialized_var, mmap_lock compat + configure
+  checks (gup_remote no-task, proc_ops, skb_frag_unref recycle), makefile LINUXINCLUDE fix for
+  5.12+ modfinal.
+- backports/0300-0304: fallthrough;, mmap_lock wrappers, gup_remote 5.9+, crdump proc_ops,
+  __skb_frag_unref recycle arg.
+Pristine -> apply-patches.sh -> configure -> make gives 14 modules, 0 errors on both 5.15.227
+and 5.4.302 (no regression). The modules have not been loaded yet: modpost has no vmlinux
+Module.symvers, so unresolved-symbol warnings aren't meaningful until a full kernel build.
+(make exit 2 comes only from the build_py_scripts target needing `python`, which doesn't matter
+on Debian.)
+
+## Open questions
+- Do the bookworm CX3 Pro nodes also need OFED mlx5 (CX4+ cards in the same box)? mlx5 on 5.15 is
+  ~650 more errors.
+- Packaging: DKMS on the nodes (needs autotools if configure is regenerated there) vs prebuilt
+  module debs per kernel.

@@ -16,7 +16,7 @@ make -s defconfig
   --module NVME_CORE --module BLK_DEV_NVME --module NVME_FABRICS --module NVME_RDMA \
   --module NVME_TARGET --module NVME_TARGET_RDMA --module SUNRPC_XPRT_RDMA --module NFS_FS \
   --module SCSI_ISCSI_ATTRS --module ISCSI_TCP --module TARGET_CORE --module CONFIGFS_FS \
-  --enable NUMA --enable HUGETLBFS --enable DEBUG_INFO_NONE --disable DEBUG_INFO_BTF \
+  --enable NUMA --enable HUGETLBFS --enable DEBUG_INFO --enable DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT --disable DEBUG_INFO_NONE --disable DEBUG_INFO_BTF \
   --disable SYSTEM_TRUSTED_KEYRING --disable MODULE_SIG
 make -s olddefconfig
 make -s -j"$(nproc)" modules_prepare

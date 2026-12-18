@@ -1,0 +1,93 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: asdf57 <53836417+asdf57@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 17:43:17 -0500
+Subject: [PATCH 5/5] makefile: pass LINUXINCLUDE without literal
+ backslash-newlines
+
+The recipe built LINUXINCLUDE inside single quotes across continuation lines,
+so the value carried backslash-newline pairs. Kernel 5.12+ Makefile.modfinal
+re-evaluates it through the shell and gcc gets a stray argument:
+"cannot specify -o with -c ... with multiple files". Build it in a make variable.
+---
+ ofed_scripts/makefile | 58 +++++++++++++++++++++++--------------------
+ 1 file changed, 31 insertions(+), 27 deletions(-)
+
+diff --git a/ofed_scripts/makefile b/ofed_scripts/makefile
+index 44818de..488dac6 100644
+--- a/ofed_scripts/makefile
++++ b/ofed_scripts/makefile
+@@ -157,6 +157,36 @@ V ?= 0
+ #NB: The LINUXINCLUDE value comes from main kernel Makefile
+ #    with local directories prepended. This eventually affects
+ #    CPPFLAGS in the kernel Makefile
++# Kernel 5.12+ runs Makefile.modfinal with LINUXINCLUDE through the shell again,
++# so it must not carry literal backslash-newlines from the recipe (make joins them here).
++OFED_LINUXINCLUDE = \
++		-D__OFED_BUILD__ \
++		-D__KERNEL__ \
++		$(CFLAGS) \
++		-include $(autoconf_h) \
++		$(KCONFIG_H) \
++		-include $(CWD)/include/linux/compat-2.6.h \
++		$(BACKPORT_INCLUDES) \
++		$(KERNEL_MEMTRACK_CFLAGS) \
++		$(OPENIB_KERNEL_EXTRA_CFLAGS) \
++		-I$(CWD)/include \
++		-I$(CWD)/include/uapi \
++		-I$(CWD)/drivers/infiniband/debug \
++		$$(if $$(CONFIG_XEN),-D__XEN_INTERFACE_VERSION__=$$(CONFIG_XEN_INTERFACE_VERSION)) \
++		$$(if $$(CONFIG_XEN),-I$$(srctree)/arch/x86/include/mach-xen) \
++		-I$$(srctree)/arch/$$(SRCARCH)/include \
++		-Iarch/$$(SRCARCH)/include/generated \
++		-Iinclude \
++		-I$$(srctree)/arch/$$(SRCARCH)/include/uapi \
++		-Iarch/$$(SRCARCH)/include/generated/uapi \
++		-I$$(srctree)/include \
++		-I$$(srctree)/include/uapi \
++		-Iinclude/generated/uapi \
++		$$(if $$(KBUILD_SRC),-Iinclude2 -I$$(srctree)/include) \
++		-I$$(srctree)/arch/$$(SRCARCH)/include \
++		-Iarch/$$(SRCARCH)/include/generated
++
++
+ kernel: $(COMPAT_CONFIG) $(COMPAT_AUTOCONF)
+ 	@echo "Building kernel modules"
+ 	@echo "Kernel version: $(KVERSION)"
+@@ -258,33 +288,7 @@ kernel: $(COMPAT_CONFIG) $(COMPAT_AUTOCONF)
+ 		CONFIG_BF_POWER_FAILURE_EVENT=$(CONFIG_BF_POWER_FAILURE_EVENT) \
+ 		CONFIG_ENABLE_MLX5_FS_DEBUGFS=$(CONFIG_ENABLE_MLX5_FS_DEBUGFS) \
+ 		CONFIG_ENABLE_CX4LX_OPTIMIZATIONS=$(CONFIG_ENABLE_CX4LX_OPTIMIZATIONS) \
+-		LINUXINCLUDE=' \
+-		-D__OFED_BUILD__ \
+-		-D__KERNEL__ \
+-		$(CFLAGS) \
+-		-include $(autoconf_h) \
+-		$(KCONFIG_H) \
+-		-include $(CWD)/include/linux/compat-2.6.h \
+-		$(BACKPORT_INCLUDES) \
+-		$(KERNEL_MEMTRACK_CFLAGS) \
+-		$(OPENIB_KERNEL_EXTRA_CFLAGS) \
+-		-I$(CWD)/include \
+-		-I$(CWD)/include/uapi \
+-		-I$(CWD)/drivers/infiniband/debug \
+-		$$(if $$(CONFIG_XEN),-D__XEN_INTERFACE_VERSION__=$$(CONFIG_XEN_INTERFACE_VERSION)) \
+-		$$(if $$(CONFIG_XEN),-I$$(srctree)/arch/x86/include/mach-xen) \
+-		-I$$(srctree)/arch/$$(SRCARCH)/include \
+-		-Iarch/$$(SRCARCH)/include/generated \
+-		-Iinclude \
+-		-I$$(srctree)/arch/$$(SRCARCH)/include/uapi \
+-		-Iarch/$$(SRCARCH)/include/generated/uapi \
+-		-I$$(srctree)/include \
+-		-I$$(srctree)/include/uapi \
+-		-Iinclude/generated/uapi \
+-		$$(if $$(KBUILD_SRC),-Iinclude2 -I$$(srctree)/include) \
+-		-I$$(srctree)/arch/$$(SRCARCH)/include \
+-		-Iarch/$$(SRCARCH)/include/generated \
+-		' \
++		LINUXINCLUDE='$(OFED_LINUXINCLUDE)' \
+ 		modules
+ 
+ 
+-- 
+2.56.1
+

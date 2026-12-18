@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: asdf57 <53836417+asdf57@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 17:43:28 -0500
+Subject: [PATCH 303/304] BACKPORT: mlx4: crdump: use struct proc_ops on 5.6+
+---
+ drivers/net/ethernet/mellanox/mlx4/crdump.c | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/drivers/net/ethernet/mellanox/mlx4/crdump.c b/drivers/net/ethernet/mellanox/mlx4/crdump.c
+index f1a48ea..583eec7 100644
+--- a/drivers/net/ethernet/mellanox/mlx4/crdump.c
++++ b/drivers/net/ethernet/mellanox/mlx4/crdump.c
+@@ -388,6 +388,14 @@ static int crdump_proc_open(struct inode *inode, struct file *file)
+ 	return 0;
+ }
+ 
++#ifdef HAVE_PROC_OPS_STRUCT
++static const struct proc_ops crdump_proc_fops = {
++	.proc_open	= crdump_proc_open,
++	.proc_read	= seq_read,
++	.proc_lseek	= seq_lseek,
++	.proc_release	= seq_release,
++};
++#else
+ static const struct file_operations crdump_proc_fops = {
+ 	.owner		= THIS_MODULE,
+ 	.open		= crdump_proc_open,
+@@ -395,6 +403,7 @@ static const struct file_operations crdump_proc_fops = {
+ 	.llseek		= seq_lseek,
+ 	.release	= seq_release,
+ };
++#endif
+ 
+ int mlx4_crdump_init(struct mlx4_dev *dev)
+ {
+-- 
+2.56.1
+

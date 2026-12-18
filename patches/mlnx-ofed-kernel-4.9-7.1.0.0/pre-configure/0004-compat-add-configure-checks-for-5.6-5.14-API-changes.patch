@@ -1,0 +1,80 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: asdf57 <53836417+asdf57@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 17:43:17 -0500
+Subject: [PATCH 4/5] compat: add configure checks for 5.6-5.14 API changes
+
+HAVE_GET_USER_PAGES_REMOTE_7_PARAMS_NO_TASK (5.9, task_struct arg dropped)
+HAVE_PROC_OPS_STRUCT (5.6, proc_create_data takes struct proc_ops)
+HAVE_SKB_FRAG_UNREF_2_PARAMS (5.14, recycle argument)
+---
+ compat/config/rdma.m4 | 47 +++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 47 insertions(+)
+
+diff --git a/compat/config/rdma.m4 b/compat/config/rdma.m4
+index 1c7ce25..814fe9a 100644
+--- a/compat/config/rdma.m4
++++ b/compat/config/rdma.m4
+@@ -488,6 +488,23 @@ AC_DEFUN([LINUX_CONFIG_COMPAT],
+ 		AC_MSG_RESULT(no)
+ 	])
+ 
++	AC_MSG_CHECKING([if get_user_pages_remote has 7 parameters without task_struct (5.9+)])
++	MLNX_BG_LB_LINUX_TRY_COMPILE([
++	#include <linux/mm.h>
++	],[
++		long (*f)(struct mm_struct *, unsigned long, unsigned long,
++			  unsigned int, struct page **,
++			  struct vm_area_struct **, int *) = get_user_pages_remote;
++
++		return f ? 0 : 1;
++	],[
++		AC_MSG_RESULT(yes)
++		MLNX_AC_DEFINE(HAVE_GET_USER_PAGES_REMOTE_7_PARAMS_NO_TASK, 1,
++			[get_user_pages_remote(mm, start, nr, gup_flags, pages, vmas, locked)])
++	],[
++		AC_MSG_RESULT(no)
++	])
++
+ 	AC_MSG_CHECKING([if mm has mmap_read_lock (5.8+)])
+ 	MLNX_BG_LB_LINUX_TRY_COMPILE([
+ 	#include <linux/mm.h>
+@@ -503,6 +520,36 @@ AC_DEFUN([LINUX_CONFIG_COMPAT],
+ 		AC_MSG_RESULT(no)
+ 	])
+ 
++	AC_MSG_CHECKING([if proc_fs has struct proc_ops (5.6+)])
++	MLNX_BG_LB_LINUX_TRY_COMPILE([
++	#include <linux/proc_fs.h>
++	],[
++		struct proc_ops po = { .proc_open = NULL };
++
++		return po.proc_open ? 1 : 0;
++	],[
++		AC_MSG_RESULT(yes)
++		MLNX_AC_DEFINE(HAVE_PROC_OPS_STRUCT, 1,
++			[struct proc_ops is defined])
++	],[
++		AC_MSG_RESULT(no)
++	])
++
++	AC_MSG_CHECKING([if __skb_frag_unref has recycle parameter (5.14+)])
++	MLNX_BG_LB_LINUX_TRY_COMPILE([
++	#include <linux/skbuff.h>
++	],[
++		void (*f)(skb_frag_t *, bool) = __skb_frag_unref;
++
++		return f ? 0 : 1;
++	],[
++		AC_MSG_RESULT(yes)
++		MLNX_AC_DEFINE(HAVE_SKB_FRAG_UNREF_2_PARAMS, 1,
++			[__skb_frag_unref has 2 parameters])
++	],[
++		AC_MSG_RESULT(no)
++	])
++
+ 	AC_MSG_CHECKING([if kernel has ktime_get_ns])
+ 	MLNX_BG_LB_LINUX_TRY_COMPILE([
+ 		#include <linux/ktime.h>
+-- 
+2.56.1
+

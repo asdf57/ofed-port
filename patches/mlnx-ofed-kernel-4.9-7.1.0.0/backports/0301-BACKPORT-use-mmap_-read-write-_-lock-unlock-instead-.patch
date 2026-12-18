@@ -1,0 +1,193 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: asdf57 <53836417+asdf57@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 17:43:28 -0500
+Subject: [PATCH 301/304] BACKPORT: use mmap_{read,write}_{lock,unlock} instead
+ of mm->mmap_sem
+
+mm_struct.mmap_sem was renamed to mmap_lock in 5.8. compat provides the
+wrappers on older kernels (HAVE_MMAP_READ_LOCK).
+---
+ drivers/infiniband/core/umem.c        | 20 ++++++++++----------
+ drivers/infiniband/core/umem_odp.c    | 10 +++++-----
+ drivers/infiniband/core/uverbs_main.c |  4 ++--
+ drivers/infiniband/hw/mlx4/mr.c       |  4 ++--
+ 4 files changed, 19 insertions(+), 19 deletions(-)
+
+diff --git a/drivers/infiniband/core/umem.c b/drivers/infiniband/core/umem.c
+index af50020..7737b24 100644
+--- a/drivers/infiniband/core/umem.c
++++ b/drivers/infiniband/core/umem.c
+@@ -464,7 +464,7 @@ struct ib_umem *ib_umem_get(struct ib_udata *udata, unsigned long addr,
+ 	new_pinned = atomic64_add_return(npages, &mm->pinned_vm);
+ 	if (new_pinned > lock_limit && !capable(CAP_IPC_LOCK)) {
+ #else
+-	down_write(&mm->mmap_sem);
++	mmap_write_lock(mm);
+ #ifdef HAVE_PINNED_VM
+ 	if (check_add_overflow(mm->pinned_vm, npages, &new_pinned) ||
+ 	    (new_pinned > lock_limit && !capable(CAP_IPC_LOCK))) {
+@@ -477,7 +477,7 @@ struct ib_umem *ib_umem_get(struct ib_udata *udata, unsigned long addr,
+ #ifdef HAVE_ATOMIC_PINNED_VM
+ 		atomic64_sub(npages, &mm->pinned_vm);
+ #else
+-		up_write(&mm->mmap_sem);
++		mmap_write_unlock(mm);
+ #ifdef HAVE_PINNED_VM
+ 		pr_debug("%s: requested to lock(%lu) while limit is(%lu)\n",
+ 		       __func__, new_pinned, lock_limit);
+@@ -493,7 +493,7 @@ struct ib_umem *ib_umem_get(struct ib_udata *udata, unsigned long addr,
+ #ifdef HAVE_PINNED_VM
+ 	mm->pinned_vm = new_pinned;
+ #endif /* HAVE_PINNED_VM */
+-	up_write(&mm->mmap_sem);
++	mmap_write_unlock(mm);
+ #endif /* HAVE_ATOMIC_PINNED_VM */
+ 	cur_base = addr & PAGE_MASK;
+ 
+@@ -521,7 +521,7 @@ struct ib_umem *ib_umem_get(struct ib_udata *udata, unsigned long addr,
+ 		if (ret < 0)
+ 			goto umem_release;
+ #else
+-		down_read(&mm->mmap_sem);
++		mmap_read_lock(mm);
+ #ifdef HAVE_FOLL_LONGTERM
+ 		ret = get_user_pages(cur_base,
+ 				     min_t(unsigned long, npages,
+@@ -565,7 +565,7 @@ struct ib_umem *ib_umem_get(struct ib_udata *udata, unsigned long addr,
+ 				     PAGE_SIZE / sizeof(struct page *)));
+ #endif
+ #ifndef HAVE_UNPIN_USER_PAGES_DIRTY_LOCK_EXPORTED
+-			up_read(&mm->mmap_sem);
++			mmap_read_unlock(mm);
+ #endif
+ 			goto umem_release;
+ 		}
+@@ -587,7 +587,7 @@ struct ib_umem *ib_umem_get(struct ib_udata *udata, unsigned long addr,
+ 		}
+ #endif
+ #ifndef HAVE_UNPIN_USER_PAGES_DIRTY_LOCK_EXPORTED
+-		up_read(&mm->mmap_sem);
++		mmap_read_unlock(mm);
+ #endif
+ 	}
+ 
+@@ -627,13 +627,13 @@ vma:
+ #ifdef HAVE_ATOMIC_PINNED_VM
+ 	atomic64_sub(ib_umem_num_pages(umem), &mm->pinned_vm);
+ #else
+-	down_write(&mm->mmap_sem);
++	mmap_write_lock(mm);
+ #ifdef HAVE_PINNED_VM
+ 	mm->pinned_vm -= ib_umem_num_pages(umem);
+ #else
+ 	mm->locked_vm -= ib_umem_num_pages(umem);
+ #endif /* HAVE_PINNED_VM */
+-	up_write(&mm->mmap_sem);
++	mmap_write_unlock(mm);
+ #endif /* HAVE_ATOMIC_PINNED_VM */
+ out:
+ #if !defined(HAVE_FOLL_LONGTERM) && !defined(HAVE_GET_USER_PAGES_LONGTERM)
+@@ -698,13 +698,13 @@ void ib_umem_release(struct ib_umem *umem)
+ #ifdef HAVE_ATOMIC_PINNED_VM
+ 	atomic64_sub(ib_umem_num_pages(umem), &umem->owning_mm->pinned_vm);
+ #else
+-	down_write(&umem->owning_mm->mmap_sem);
++	mmap_write_lock(umem->owning_mm);
+ #ifdef HAVE_PINNED_VM
+ 	umem->owning_mm->pinned_vm -= ib_umem_num_pages(umem);
+ #else
+ 	umem->owning_mm->locked_vm -= ib_umem_num_pages(umem);
+ #endif /* HAVE_PINNED_VM */
+-	up_write(&umem->owning_mm->mmap_sem);
++	mmap_write_unlock(umem->owning_mm);
+ #endif /*HAVE_ATOMIC_PINNED_VM*/
+ 
+ 	__ib_umem_release_tail(umem);
+diff --git a/drivers/infiniband/core/umem_odp.c b/drivers/infiniband/core/umem_odp.c
+index e7a498f..e11c319 100644
+--- a/drivers/infiniband/core/umem_odp.c
++++ b/drivers/infiniband/core/umem_odp.c
+@@ -571,15 +571,15 @@ int ib_umem_odp_get(struct ib_umem_odp *umem_odp, int access)
+ 		struct vm_area_struct *vma;
+ 		struct hstate *h;
+ 
+-		down_read(&mm->mmap_sem);
++		mmap_read_lock(mm);
+ 		vma = find_vma(mm, ib_umem_start(umem));
+ 		if (!vma || !is_vm_hugetlb_page(vma)) {
+-			up_read(&mm->mmap_sem);
++			mmap_read_unlock(mm);
+ 			return -EINVAL;
+ 		}
+ 		h = hstate_vma(vma);
+ 		umem->page_shift = huge_page_shift(h);
+-		up_read(&mm->mmap_sem);
++		mmap_read_unlock(mm);
+ #if !defined(HAVE_FOLL_LONGTERM) && !defined(HAVE_GET_USER_PAGES_LONGTERM)
+ 		umem->hugetlb = 1;
+ 	} else {
+@@ -816,7 +816,7 @@ int ib_umem_odp_map_dma_pages(struct ib_umem_odp *umem_odp, u64 user_virt,
+ 				(bcnt + BIT(page_shift) - 1) >> page_shift,
+ 				PAGE_SIZE / sizeof(struct page *));
+ 
+-		down_read(&owning_mm->mmap_sem);
++		mmap_read_lock(owning_mm);
+ 		/*
+ 		 * Note: this might result in redundent page getting. We can
+ 		 * avoid this by checking dma_list to be 0 before calling
+@@ -847,7 +847,7 @@ int ib_umem_odp_map_dma_pages(struct ib_umem_odp *umem_odp, u64 user_virt,
+ 				0, local_page_list, NULL);
+ #endif
+ #endif
+-		up_read(&owning_mm->mmap_sem);
++		mmap_read_unlock(owning_mm);
+ 
+ 		if (npages < 0) {
+ 			if (npages != -EAGAIN)
+diff --git a/drivers/infiniband/core/uverbs_main.c b/drivers/infiniband/core/uverbs_main.c
+index d5724dd..f6fef4a 100644
+--- a/drivers/infiniband/core/uverbs_main.c
++++ b/drivers/infiniband/core/uverbs_main.c
+@@ -1028,7 +1028,7 @@ void uverbs_user_mmap_disassociate(struct ib_uverbs_file *ufile)
+ 		 * at a time to get the lock ordering right. Typically there
+ 		 * will only be one mm, so no big deal.
+ 		 */
+-		down_read(&mm->mmap_sem);
++		mmap_read_lock(mm);
+ 		if (!mmget_still_valid(mm))
+ 			goto skip_mm;
+ 		mutex_lock(&ufile->umap_lock);
+@@ -1055,7 +1055,7 @@ void uverbs_user_mmap_disassociate(struct ib_uverbs_file *ufile)
+ 		}
+ 		mutex_unlock(&ufile->umap_lock);
+ 	skip_mm:
+-		up_read(&mm->mmap_sem);
++		mmap_read_unlock(mm);
+ 		mmput(mm);
+ 	}
+ }
+diff --git a/drivers/infiniband/hw/mlx4/mr.c b/drivers/infiniband/hw/mlx4/mr.c
+index 355efc7..50b93eb 100644
+--- a/drivers/infiniband/hw/mlx4/mr.c
++++ b/drivers/infiniband/hw/mlx4/mr.c
+@@ -380,7 +380,7 @@ static struct ib_umem *mlx4_get_umem_mr(struct ib_udata *udata, u64 start,
+ 	if (!ib_access_writable(access_flags)) {
+ 		struct vm_area_struct *vma;
+ 
+-		down_read(&current->mm->mmap_sem);
++		mmap_read_lock(current->mm);
+ 		/*
+ 		 * FIXME: Ideally this would iterate over all the vmas that
+ 		 * cover the memory, but for now it requires a single vma to
+@@ -395,7 +395,7 @@ static struct ib_umem *mlx4_get_umem_mr(struct ib_udata *udata, u64 start,
+ 			access_flags |= IB_ACCESS_LOCAL_WRITE;
+ 		}
+ 
+-		up_read(&current->mm->mmap_sem);
++		mmap_read_unlock(current->mm);
+ 	}
+ 
+ 	return ib_umem_get(udata, start, length, access_flags, 0, peer_mem_flags);
+-- 
+2.56.1
+

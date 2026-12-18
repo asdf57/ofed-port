@@ -1,0 +1,313 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: asdf57 <53836417+asdf57@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 17:43:28 -0500
+Subject: [PATCH 300/304] BACKPORT: use fallthrough; instead of /* fall through
+ */ comments
+
+Kernel 5.15 builds with -Wimplicit-fallthrough=5, which only accepts the
+fallthrough pseudo-keyword; OFED builds with -Werror. compat already defines
+fallthrough for older kernels.
+---
+ drivers/infiniband/core/cm.c               | 14 +++++++-------
+ drivers/infiniband/core/rw.c               |  2 +-
+ drivers/infiniband/core/ucma.c             |  4 ++--
+ drivers/infiniband/core/uverbs_ioctl.c     |  4 ++--
+ drivers/infiniband/hw/mlx4/cq.c            |  4 ++--
+ drivers/infiniband/hw/mlx4/mcg.c           |  2 +-
+ drivers/infiniband/hw/mlx4/qp.c            |  6 +++---
+ drivers/infiniband/ulp/ipoib/ipoib_cm.c    |  4 ++--
+ drivers/infiniband/ulp/ipoib/ipoib_main.c  |  2 +-
+ drivers/net/ethernet/mellanox/mlx4/en_rx.c |  4 ++--
+ drivers/net/ethernet/mellanox/mlx4/eq.c    |  2 +-
+ drivers/net/ethernet/mellanox/mlx4/mcg.c   |  4 ++--
+ drivers/net/ethernet/mellanox/mlx4/port.c  |  2 +-
+ 13 files changed, 27 insertions(+), 27 deletions(-)
+
+diff --git a/drivers/infiniband/core/cm.c b/drivers/infiniband/core/cm.c
+index de9271d..0b38ba1 100644
+--- a/drivers/infiniband/core/cm.c
++++ b/drivers/infiniband/core/cm.c
+@@ -1109,7 +1109,7 @@ retest:
+ 	case IB_CM_REP_SENT:
+ 	case IB_CM_MRA_REP_RCVD:
+ 		ib_cancel_mad(cm_id_priv->av.port->mad_agent, cm_id_priv->msg);
+-		/* Fall through */
++		fallthrough;
+ 	case IB_CM_MRA_REQ_SENT:
+ 	case IB_CM_REP_RCVD:
+ 	case IB_CM_MRA_REP_SENT:
+@@ -2924,7 +2924,7 @@ static int cm_rej_handler(struct cm_work *work)
+ 	case IB_CM_REP_SENT:
+ 	case IB_CM_MRA_REP_RCVD:
+ 		ib_cancel_mad(cm_id_priv->av.port->mad_agent, cm_id_priv->msg);
+-		/* fall through */
++		fallthrough;
+ 	case IB_CM_REQ_RCVD:
+ 	case IB_CM_MRA_REQ_SENT:
+ 		if (__be16_to_cpu(rej_msg->reason) == IB_CM_REJ_STALE_CONN)
+@@ -2934,7 +2934,7 @@ static int cm_rej_handler(struct cm_work *work)
+ 		break;
+ 	case IB_CM_DREQ_SENT:
+ 		ib_cancel_mad(cm_id_priv->av.port->mad_agent, cm_id_priv->msg);
+-		/* fall through */
++		fallthrough;
+ 	case IB_CM_REP_RCVD:
+ 	case IB_CM_MRA_REP_SENT:
+ 		cm_enter_timewait(cm_id_priv);
+@@ -2948,7 +2948,7 @@ static int cm_rej_handler(struct cm_work *work)
+ 			cm_enter_timewait(cm_id_priv);
+ 			break;
+ 		}
+-		/* fall through */
++		fallthrough;
+ 	default:
+ 		spin_unlock_irq(&cm_id_priv->lock);
+ 		pr_debug("%s: local_id %d, cm_id_priv->id.state: %d\n",
+@@ -3015,7 +3015,7 @@ int ib_send_cm_mra(struct ib_cm_id *cm_id,
+ 			msg_response = CM_MSG_RESPONSE_OTHER;
+ 			break;
+ 		}
+-		/* fall through */
++		fallthrough;
+ 	default:
+ 		pr_debug("%s: local_id %d, cm_id_priv->id.state: %d\n",
+ 			 __func__, be32_to_cpu(cm_id_priv->id.local_id),
+@@ -3119,7 +3119,7 @@ static int cm_mra_handler(struct cm_work *work)
+ 	case IB_CM_MRA_REP_RCVD:
+ 		atomic_long_inc(&work->port->counter_group[CM_RECV_DUPLICATES].
+ 				counter[CM_MRA_COUNTER]);
+-		/* fall through */
++		fallthrough;
+ 	default:
+ 		pr_debug("%s local_id %d, cm_id_priv->id.state: %d\n",
+ 			 __func__, be32_to_cpu(cm_id_priv->id.local_id),
+@@ -4263,7 +4263,7 @@ static int cm_init_qp_rts_attr(struct cm_id_private *cm_id_priv,
+ 				qp_attr->retry_cnt = cm_id_priv->retry_count;
+ 				qp_attr->rnr_retry = cm_id_priv->rnr_retry_count;
+ 				qp_attr->max_rd_atomic = cm_id_priv->initiator_depth;
+-				/* fall through */
++				fallthrough;
+ 			case IB_QPT_XRC_TGT:
+ 				*qp_attr_mask |= IB_QP_TIMEOUT;
+ 				qp_attr->timeout = cm_id_priv->av.timeout;
+diff --git a/drivers/infiniband/core/rw.c b/drivers/infiniband/core/rw.c
+index 1b6fe90..248a433 100644
+--- a/drivers/infiniband/core/rw.c
++++ b/drivers/infiniband/core/rw.c
+@@ -494,7 +494,7 @@ struct ib_send_wr *rdma_rw_ctx_wrs(struct rdma_rw_ctx *ctx, struct ib_qp *qp,
+ 	switch (ctx->type) {
+ 	case RDMA_RW_SIG_MR:
+ 	case RDMA_RW_MR:
+-		/* fallthrough */
++		fallthrough;
+ 		for (i = 0; i < ctx->nr_ops; i++) {
+ 			rdma_rw_update_lkey(&ctx->reg[i],
+ 				ctx->reg[i].wr.wr.opcode !=
+diff --git a/drivers/infiniband/core/ucma.c b/drivers/infiniband/core/ucma.c
+index eb4731e..e5e0617 100644
+--- a/drivers/infiniband/core/ucma.c
++++ b/drivers/infiniband/core/ucma.c
+@@ -785,7 +785,7 @@ static void ucma_copy_ib_route(struct rdma_ucm_query_route_resp *resp,
+ 	case 2:
+ 		ib_copy_path_rec_to_user(&resp->ib_route[1],
+ 					 &route->path_rec[1]);
+-		/* fall through */
++		fallthrough;
+ 	case 1:
+ 		ib_copy_path_rec_to_user(&resp->ib_route[0],
+ 					 &route->path_rec[0]);
+@@ -811,7 +811,7 @@ static void ucma_copy_iboe_route(struct rdma_ucm_query_route_resp *resp,
+ 	case 2:
+ 		ib_copy_path_rec_to_user(&resp->ib_route[1],
+ 					 &route->path_rec[1]);
+-		/* fall through */
++		fallthrough;
+ 	case 1:
+ 		ib_copy_path_rec_to_user(&resp->ib_route[0],
+ 					 &route->path_rec[0]);
+diff --git a/drivers/infiniband/core/uverbs_ioctl.c b/drivers/infiniband/core/uverbs_ioctl.c
+index c85d43f..a917bbc 100644
+--- a/drivers/infiniband/core/uverbs_ioctl.c
++++ b/drivers/infiniband/core/uverbs_ioctl.c
+@@ -257,7 +257,7 @@ static int uverbs_process_attr(struct bundle_priv *pbundle,
+ 			return -EOPNOTSUPP;
+ 
+ 		e->ptr_attr.enum_id = uattr->attr_data.enum_data.elem_id;
+-	/* fall through */
++	fallthrough;
+ 	case UVERBS_ATTR_TYPE_PTR_IN:
+ 		/* Ensure that any data provided by userspace beyond the known
+ 		 * struct is zero. Userspace that knows how to use some future
+@@ -269,7 +269,7 @@ static int uverbs_process_attr(struct bundle_priv *pbundle,
+ 		    !uverbs_is_attr_cleared(uattr, val_spec->u.ptr.len))
+ 			return -EOPNOTSUPP;
+ 
+-	/* fall through */
++	fallthrough;
+ 	case UVERBS_ATTR_TYPE_PTR_OUT:
+ 		if (uattr->len < val_spec->u.ptr.min_len ||
+ 		    (!val_spec->zero_trailing &&
+diff --git a/drivers/infiniband/hw/mlx4/cq.c b/drivers/infiniband/hw/mlx4/cq.c
+index 621ac2b..ff18383 100644
+--- a/drivers/infiniband/hw/mlx4/cq.c
++++ b/drivers/infiniband/hw/mlx4/cq.c
+@@ -799,13 +799,13 @@ repoll:
+ 		switch (cqe->owner_sr_opcode & MLX4_CQE_OPCODE_MASK) {
+ 		case MLX4_OPCODE_RDMA_WRITE_IMM:
+ 			wc->wc_flags |= IB_WC_WITH_IMM;
+-			/* fall through */
++			fallthrough;
+ 		case MLX4_OPCODE_RDMA_WRITE:
+ 			wc->opcode    = IB_WC_RDMA_WRITE;
+ 			break;
+ 		case MLX4_OPCODE_SEND_IMM:
+ 			wc->wc_flags |= IB_WC_WITH_IMM;
+-			/* fall through */
++			fallthrough;
+ 		case MLX4_OPCODE_SEND:
+ 		case MLX4_OPCODE_SEND_INVAL:
+ 			wc->opcode    = IB_WC_SEND;
+diff --git a/drivers/infiniband/hw/mlx4/mcg.c b/drivers/infiniband/hw/mlx4/mcg.c
+index 6dc6338..be8dec3 100644
+--- a/drivers/infiniband/hw/mlx4/mcg.c
++++ b/drivers/infiniband/hw/mlx4/mcg.c
+@@ -944,7 +944,7 @@ int mlx4_ib_mcg_multiplex_handler(struct ib_device *ibdev, int port,
+ 	switch (sa_mad->mad_hdr.method) {
+ 	case IB_MGMT_METHOD_SET:
+ 		may_create = 1;
+-		/* fall through */
++		fallthrough;
+ 	case IB_SA_METHOD_DELETE:
+ 		req = kzalloc(sizeof *req, GFP_KERNEL);
+ 		if (!req)
+diff --git a/drivers/infiniband/hw/mlx4/qp.c b/drivers/infiniband/hw/mlx4/qp.c
+index 28b7a37..fbc190d 100644
+--- a/drivers/infiniband/hw/mlx4/qp.c
++++ b/drivers/infiniband/hw/mlx4/qp.c
+@@ -1601,12 +1601,12 @@ static struct ib_qp *_mlx4_ib_create_qp(struct ib_pd *pd,
+ 		pd = to_mxrcd(init_attr->xrcd)->pd;
+ 		xrcdn = to_mxrcd(init_attr->xrcd)->xrcdn;
+ 		init_attr->send_cq = to_mxrcd(init_attr->xrcd)->cq;
+-		/* fall through */
++		fallthrough;
+ 	case IB_QPT_XRC_INI:
+ 		if (!(to_mdev(pd->device)->dev->caps.flags & MLX4_DEV_CAP_FLAG_XRC))
+ 			return ERR_PTR(-ENOSYS);
+ 		init_attr->recv_cq = init_attr->send_cq;
+-		/* fall through */
++		fallthrough;
+ 	case IB_QPT_RC:
+ 	case IB_QPT_UC:
+ 	case IB_QPT_RAW_PACKET:
+@@ -1619,7 +1619,7 @@ static struct ib_qp *_mlx4_ib_create_qp(struct ib_pd *pd,
+ 			return ERR_PTR(-ENOMEM);
+ 		qp->pri.vid = 0xFFFF;
+ 		qp->alt.vid = 0xFFFF;
+-		/* fall through */
++		fallthrough;
+ 	case IB_QPT_UD:
+ 	{
+ 		err = create_qp_common(to_mdev(pd->device), pd,	MLX4_IB_QP_SRC,
+diff --git a/drivers/infiniband/ulp/ipoib/ipoib_cm.c b/drivers/infiniband/ulp/ipoib/ipoib_cm.c
+index d08a37f..1954c84 100644
+--- a/drivers/infiniband/ulp/ipoib/ipoib_cm.c
++++ b/drivers/infiniband/ulp/ipoib/ipoib_cm.c
+@@ -520,13 +520,13 @@ static int ipoib_cm_rx_handler(struct ib_cm_id *cm_id,
+ 		return ipoib_cm_req_handler(cm_id, event);
+ 	case IB_CM_DREQ_RECEIVED:
+ 		ib_send_cm_drep(cm_id, NULL, 0);
+-		/* Fall through */
++		fallthrough;
+ 	case IB_CM_REJ_RECEIVED:
+ 		p = cm_id->context;
+ 		priv = ipoib_priv(p->dev);
+ 		if (ib_modify_qp(p->qp, &ipoib_cm_err_attr, IB_QP_STATE))
+ 			ipoib_warn(priv, "unable to move qp to error state\n");
+-		/* Fall through */
++		fallthrough;
+ 	default:
+ 		return 0;
+ 	}
+diff --git a/drivers/infiniband/ulp/ipoib/ipoib_main.c b/drivers/infiniband/ulp/ipoib/ipoib_main.c
+index b61cb7f..2b791dc 100644
+--- a/drivers/infiniband/ulp/ipoib/ipoib_main.c
++++ b/drivers/infiniband/ulp/ipoib/ipoib_main.c
+@@ -600,7 +600,7 @@ static struct net_device *ipoib_get_net_dev_by_params(
+ 	default:
+ 		dev_warn_ratelimited(&dev->dev,
+ 				     "duplicate IP address detected\n");
+-		/* Fall through */
++		fallthrough;
+ 	case 1:
+ 		return net_dev;
+ 	}
+diff --git a/drivers/net/ethernet/mellanox/mlx4/en_rx.c b/drivers/net/ethernet/mellanox/mlx4/en_rx.c
+index 90d1ba7..b4449c5 100644
+--- a/drivers/net/ethernet/mellanox/mlx4/en_rx.c
++++ b/drivers/net/ethernet/mellanox/mlx4/en_rx.c
+@@ -979,12 +979,12 @@ int mlx4_en_process_rx_cq(struct net_device *dev, struct mlx4_en_cq *cq, int bud
+ #else
+ 		bpf_warn_invalid_xdp_action(act);
+ #endif
+-				/* fall through */
++				fallthrough;
+ 			case XDP_ABORTED:
+ #if defined(HAVE_TRACE_XDP_EXCEPTION) && !defined(MLX_DISABLE_TRACEPOINTS)
+ 				trace_xdp_exception(dev, xdp_prog, act);
+ #endif
+-				/* fall through */
++				fallthrough;
+ 			case XDP_DROP:
+ 				ring->xdp_drop++;
+ xdp_drop_no_cnt:
+diff --git a/drivers/net/ethernet/mellanox/mlx4/eq.c b/drivers/net/ethernet/mellanox/mlx4/eq.c
+index 12287d5..054c9f5 100644
+--- a/drivers/net/ethernet/mellanox/mlx4/eq.c
++++ b/drivers/net/ethernet/mellanox/mlx4/eq.c
+@@ -570,7 +570,7 @@ static int mlx4_eq_int(struct mlx4_dev *dev, struct mlx4_eq *eq)
+ 			mlx4_dbg(dev, "%s: MLX4_EVENT_TYPE_SRQ_LIMIT. srq_no=0x%x, eq 0x%x\n",
+ 				 __func__, be32_to_cpu(eqe->event.srq.srqn),
+ 				 eq->eqn);
+-			/* fall through */
++			fallthrough;
+ 		case MLX4_EVENT_TYPE_SRQ_CATAS_ERROR:
+ 			if (mlx4_is_master(dev)) {
+ 				/* forward only to slave owning the SRQ */
+diff --git a/drivers/net/ethernet/mellanox/mlx4/mcg.c b/drivers/net/ethernet/mellanox/mlx4/mcg.c
+index d12c388..07136b9 100644
+--- a/drivers/net/ethernet/mellanox/mlx4/mcg.c
++++ b/drivers/net/ethernet/mellanox/mlx4/mcg.c
+@@ -1437,7 +1437,7 @@ int mlx4_multicast_attach(struct mlx4_dev *dev, struct mlx4_qp *qp, u8 gid[16],
+ 	case MLX4_STEERING_MODE_A0:
+ 		if (prot == MLX4_PROT_ETH)
+ 			return 0;
+-		/* fall through */
++		fallthrough;
+ 
+ 	case MLX4_STEERING_MODE_B0:
+ 		if (prot == MLX4_PROT_ETH)
+@@ -1467,7 +1467,7 @@ int mlx4_multicast_detach(struct mlx4_dev *dev, struct mlx4_qp *qp, u8 gid[16],
+ 	case MLX4_STEERING_MODE_A0:
+ 		if (prot == MLX4_PROT_ETH)
+ 			return 0;
+-		/* fall through */
++		fallthrough;
+ 
+ 	case MLX4_STEERING_MODE_B0:
+ 		if (prot == MLX4_PROT_ETH)
+diff --git a/drivers/net/ethernet/mellanox/mlx4/port.c b/drivers/net/ethernet/mellanox/mlx4/port.c
+index f7f37ee..0ad6f86 100644
+--- a/drivers/net/ethernet/mellanox/mlx4/port.c
++++ b/drivers/net/ethernet/mellanox/mlx4/port.c
+@@ -1633,7 +1633,7 @@ static int mlx4_common_set_port(struct mlx4_dev *dev, int slave, u32 in_mod,
+ 		case MLX4_SET_PORT_GID_TABLE:
+ 			if (slave_st->slave_gid_type == MLX4_ROCE_GID_TYPE_INVALID)
+ 				return -EINVAL;
+-			/* fall through */
++			fallthrough;
+ 		case MLX4_SET_PORT_ROCE_ADDR:
+ 			num_gids = mlx4_get_slave_num_gids(dev, slave, port);
+ 			base = mlx4_get_base_gid_ix(dev, slave, port);
+-- 
+2.56.1
+
