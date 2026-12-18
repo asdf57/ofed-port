@@ -1,0 +1,5 @@
+FROM debian:bookworm
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    build-essential bc bison flex libelf-dev libssl-dev cpio kmod xz-utils ca-certificates \
+    python3 perl rsync dwarves lsof pciutils procps file quilt autoconf automake libtool \
+    && rm -rf /var/lib/apt/lists/*
