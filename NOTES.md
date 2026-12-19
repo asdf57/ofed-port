@@ -28,7 +28,7 @@ in several packages, module-init-tools|kmod (fine).
 
 ## Requirement: kernel >= 5.13
 Required nftables features need kernel 5.13+. That rules out 5.4 and 5.10
-for production. Real candidates: 5.15 (Ubuntu 22.04 kernel lineage) and 6.1 (bookworm stock, LTS).
+as targets. Real candidates: 5.15 (Ubuntu 22.04 kernel lineage) and 6.1 (bookworm stock, LTS).
 5.4/5.10 trial builds are kept only as a baseline.
 
 ## Experiments
@@ -71,7 +71,7 @@ on Debian.)
   `dpkg -l mft kernel-mft-dkms` on the system).
 
 ## Open questions
-- Do the bookworm CX3 Pro nodes also need OFED mlx5 (CX4+ cards in the same box)? mlx5 on 5.15 is
+- Does the target system also need OFED mlx5 (CX4+ cards in the same box)? mlx5 on 5.15 is
   ~650 more errors.
 - Packaging: DKMS on the nodes (needs autotools if configure is regenerated there) vs prebuilt
   module debs per kernel.
@@ -186,7 +186,8 @@ offload on these cards (steering falls back to B0, or the firmware lacks the VXL
 Gap 1 therefore changes nothing vs Focal. log_num_mgm_entry_size=-10 is the driver default.
 Field check 2: ethtool -c on the bond0 mlx4_en slaves matches the driver defaults (adaptive rx on,
 rx 16us/44, tx 16us/16, rate 400000/450000, usecs-low/high 0/128): nobody tunes coalescing, so gap 2
-(ethtool -C rejected on 6.1) doesn't affect these nodes. None of the four gaps apply.
+(ethtool -C rejected on 6.1) doesn't affect the system. None of the four gaps apply.
+(Later found: gap 2 was worse than listed, netdev registration failed outright; fixed by 0307.)
 
 ## 2026-12-19: kernel version pin
 Tested kernel: Debian bookworm-security linux 6.1.195-1 (ABI 6.1.0-59-amd64). Debian 6.1.192-2 (ABI 6.1.0-56,
