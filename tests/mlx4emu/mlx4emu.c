@@ -151,7 +151,10 @@ void mlx4_post_eqe(Mlx4State *s, int eqn, Mlx4Eqe *eqe)
           s->eqe_off;
     eqe->owner = (eq->prod & nent) ? 0x80 : 0;
     /* body first, then the byte that holds the ownership bit */
-    mlx4_mtt_rw(s, eq->mtt, eq->pg_shift, off, eqe, 31, true);
+    if (!mlx4_mtt_rw(s, eq->mtt, eq->pg_shift, off, eqe, 31, true)) {
+        MLX4_WARN("EQ %d: event type 0x%x not written", eqn, eqe->type);
+        return;
+    }
     mlx4_mtt_rw(s, eq->mtt, eq->pg_shift, off + 31, &eqe->owner, 1, true);
     eq->prod++;
     MLX4_TRACE(s, "EQE eq=%d type=0x%x sub=0x%x prod=%u armed=%d vec=%d", eqn,

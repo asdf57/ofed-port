@@ -9,9 +9,15 @@ The real mlx4 driver operates the emulated card without changes.
 - It gives the firmware commands that the driver uses to start the card.
 - It has two Ethernet ports. Each port connects to a QEMU network.
 - It sends and receives packets. It does the checksum, VLAN and TSO functions in software.
+- It does TSO for VXLAN packets on the VXLAN port that the driver sets.
+- It sends a packet with the inner checksum flags unchanged if the packet is not on that VXLAN port. Real cards do the same.
+  The emulator then writes one `MLX4EMU-WARN: note:` line. If the checksums of the packet are not correct, it also writes a `driver:` warning.
 - It sends a link event when a port goes up or down.
 - It shows two RoCE ports to mlx4_ib.
+- It sends RDMA (RC SEND) between two queue pairs of the same card. It does not send RoCE packets on the network.
+  RDMA to a queue pair on a different device gives an `MLX4EMU-UNIMPL` line.
 - It has SR-IOV. It can make up to 7 virtual functions (PCI ID 15b3:1004).
+- It gives the basic and the extended interface counters (SET_IF_STAT and QUERY_IF_STAT).
 
 ## What the emulator does not do
 

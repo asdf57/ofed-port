@@ -45,9 +45,14 @@ bool mlx4_lkey_rw(Mlx4State *s, uint32_t lkey, uint64_t addr, void *buf,
                   addr, len);
         return false;
     }
-    return mlx4_mtt_rw(s, be64_to_cpu(m->e.mtt_addr) & ~7ull, pg_shift,
-                       addr - (start & ~((1ull << pg_shift) - 1)), buf, len,
-                       write);
+    if (!mlx4_mtt_rw(s, be64_to_cpu(m->e.mtt_addr) & ~7ull, pg_shift,
+                     addr - (start & ~((1ull << pg_shift) - 1)), buf, len,
+                     write)) {
+        MLX4_WARN("lkey 0x%x: access 0x%" PRIx64 "+%u failed", lkey, addr,
+                  len);
+        return false;
+    }
+    return true;
 }
 
 /* ---- checksums ---- */
@@ -222,11 +227,104 @@ static int vxlan_inner(Mlx4State *s, const uint8_t *p, size_t len,
     return pi->l4off + 16;
 }
 
+/* true if the IPv4 header and TCP/UDP checksums of the packet are correct */
+static bool pkt_csums_valid(const uint8_t *p, size_t len, const PktInfo *pi)
+{
+    uint32_t l4l;
+
+    if (pi->ipver == 4 &&
+        csum_fold(csum_add(0, p + pi->l2len, pi->l3len)) != 0) {
+        return false;
+    }
+    if (pi->frag || pi->l4off < 0 || (pi->proto != 6 && pi->proto != 17)) {
+        return true;
+    }
+    if (pi->proto == 17 && pi->ipver == 4 &&
+        lduw_be_p(p + pi->l4off + 6) == 0) {
+        return true;
+    }
+    l4l = l4_len(p, len, pi);
+    return l4l >= 8 && csum_fold(csum_add(pseudo_sum(p, pi, l4l),
+                                          p + pi->l4off, l4l)) == 0;
+}
+
+/*
+ * The WQE asks for inner checksums (IIP/ILP), but the packet is not VXLAN on
+ * the UDP port programmed with CONFIG_DEV. The ConnectX-3 finds the inner
+ * headers only through that port, so it sends such a packet as it is: the
+ * inner checksum bits have no effect. Both drivers set IIP/ILP for every
+ * skb->encapsulation packet (en_tx.c), also when ndo_features_check removed
+ * the checksum offload and the stack already computed the checksums in
+ * software. That is harmless if the checksums are already correct; report
+ * it if they are not, because then real hardware sends a bad packet.
+ */
+static void tx_inner_csum_untunneled(Mlx4State *s, const uint8_t *f,
+                                     size_t len, const PktInfo *pi,
+                                     uint32_t op_own)
+{
+    PktInfo ii;
+    bool outer_ok = pkt_csums_valid(f, len, pi);
+    bool inner_ok = true;
+
+    if (pi->l4off >= 0 && pi->proto == 17 &&
+        len >= (size_t)pi->l4off + 8 + 8 + 14) {
+        parse_pkt(f, len, pi->l4off + 16, &ii);
+        inner_ok = pkt_csums_valid(f, len, &ii);
+    }
+    if (pi->dport != s->last_untunneled_dport ||
+        s->vxlan_port != s->last_untunneled_vxlan_port) {
+        s->last_untunneled_dport = pi->dport;
+        s->last_untunneled_vxlan_port = s->vxlan_port;
+        MLX4_WARN("note: TX inner checksum bits on a packet that is not "
+                  "VXLAN on the programmed port (proto %u dport %u "
+                  "vxlan_port %u); sent unchanged, as the hardware does",
+                  pi->proto, pi->dport, s->vxlan_port);
+    }
+    MLX4_TRACE(s,
+               "TX inner checksum bits 0x%x on a packet that is not VXLAN "
+               "on the programmed port: proto %u dport %u vxlan_port %u "
+               "outer csum %s inner csum %s; sent unchanged",
+               op_own & (WQE_IIP | WQE_ILP), pi->proto, pi->dport,
+               s->vxlan_port, outer_ok ? "ok" : "bad",
+               inner_ok ? "ok" : "bad");
+    if (!outer_ok || !inner_ok) {
+        MLX4_WARN("driver: inner checksum bits on a non-VXLAN packet whose "
+                  "checksums are not complete (proto %u dport %u "
+                  "vxlan_port %u outer %s inner %s); hardware sends it so",
+                  pi->proto, pi->dport, s->vxlan_port,
+                  outer_ok ? "ok" : "bad", inner_ok ? "ok" : "bad");
+    }
+}
+
 /* ---- TX ---- */
+
+/* the interface counter of a QP (pri_path.counter_index), or NULL */
+static Mlx4Counter *qp_counter(Mlx4State *s, Mlx4Qp *qp)
+{
+    unsigned int ci = qp->ctx.pri_path.counter_index;
+
+    return ci < MLX4EMU_MAX_COUNTERS ? &s->counters[ci] : NULL;
+}
+
+/* count a frame in the unicast, multicast or broadcast counters */
+static void counter_add(Mlx4CounterDir *d, const uint8_t *f, size_t len)
+{
+    if (!(f[0] & 1)) {
+        d->uc_frames++;
+        d->uc_octets += len;
+    } else if (!memcmp(f, "\xff\xff\xff\xff\xff\xff", 6)) {
+        d->bc_frames++;
+        d->bc_octets += len;
+    } else {
+        d->mc_frames++;
+        d->mc_octets += len;
+    }
+}
+
 static void port_count_tx(Mlx4State *s, Mlx4Port *p, Mlx4Qp *qp,
                           const uint8_t *f, size_t len)
 {
-    uint8_t ci = qp->ctx.pri_path.counter_index;
+    Mlx4Counter *c = qp_counter(s, qp);
 
     p->st.tx_frames++;
     p->st.tx_bytes += len;
@@ -237,9 +335,8 @@ static void port_count_tx(Mlx4State *s, Mlx4Port *p, Mlx4Qp *qp,
             p->st.tx_mcast++;
         }
     }
-    if (ci < MLX4EMU_MAX_COUNTERS) {
-        s->counters[ci].tx_frames++;
-        s->counters[ci].tx_bytes += len;
+    if (c) {
+        counter_add(&c->tx, f, len);
     }
 }
 
@@ -278,7 +375,7 @@ static void tx_emit(Mlx4State *s, Mlx4Qp *qp, uint8_t *f, size_t len,
                 fill_l4_csum(f, len, &ii);
             }
         } else {
-            MLX4_UNIMPL("TX inner checksum request on a non-VXLAN packet");
+            tx_inner_csum_untunneled(s, f, len, &pi, op_own);
         }
     } else if (flags & WQE_L4_CSUM) {
         fill_l4_csum(f, len, &pi);
@@ -300,7 +397,13 @@ static void tx_emit(Mlx4State *s, Mlx4Qp *qp, uint8_t *f, size_t len,
         olen = 60;
     }
     if (!mlx4_port_link_up(s, port)) {
+        Mlx4Counter *c = qp_counter(s, qp);
+
         p->st.tx_dropped++;
+        if (c) {
+            c->tx_dropped_frames++;
+            c->tx_dropped_octets += olen;
+        }
         return;
     }
     MLX4_TRACE_PKT(
@@ -313,49 +416,99 @@ static void tx_emit(Mlx4State *s, Mlx4Qp *qp, uint8_t *f, size_t len,
     qemu_send_packet(qemu_get_queue(p->nic), f, olen);
 }
 
-/* software TSO */
+/*
+ * Fix the outer headers of one VXLAN LSO segment: IPv4 total length, ID and
+ * header checksum, UDP length, and the UDP checksum if the packet has one.
+ */
+static void lso_fix_outer(uint8_t *seg, size_t slen, const PktInfo *o,
+                          uint16_t ipid)
+{
+    uint8_t *ip = seg + o->l2len;
+
+    if (o->ipver == 4) {
+        stw_be_p(ip + 2, slen - o->l2len);
+        stw_be_p(ip + 4, ipid);
+        fill_ip_csum(seg, o);
+    } else {
+        stw_be_p(ip + 4, slen - o->l2len - 40);
+    }
+    stw_be_p(seg + o->l4off + 4, slen - o->l4off);
+    if (lduw_be_p(seg + o->l4off + 6)) {
+        fill_l4_csum(seg, slen, o);
+    }
+}
+
+/*
+ * Software TSO. The headers (hdr bytes) end at the TCP header; for a VXLAN
+ * packet (IIP/ILP set and the programmed VXLAN port) the TCP header is the
+ * inner one, and the hardware also updates the outer headers per segment.
+ */
 static void tx_lso(Mlx4State *s, Mlx4Qp *qp, uint8_t *pkt, size_t len,
                    uint32_t hdr, uint32_t mss, uint32_t flags, uint32_t op_own,
                    uint8_t ins_vlan, uint16_t vlan_tag)
 {
     static uint8_t seg[MAX_PKT];
-    PktInfo pi;
+    PktInfo outer, inner;
+    const PktInfo *t = &outer;
+    bool tunnel = false;
     size_t off = hdr;
     uint32_t seq;
-    uint16_t ipid;
+    uint16_t ipid, oipid = 0;
     uint8_t tflags;
     bool first = true;
 
-    parse_pkt(pkt, len, 0, &pi);
-    if (pi.l4off < 0 || pi.proto != 6 || hdr > len || !mss) {
-        MLX4_UNIMPL("LSO on non-TCP packet (proto %u l4off %d hdr %u mss %u)",
-                    pi.proto, pi.l4off, hdr, mss);
+    parse_pkt(pkt, len, 0, &outer);
+    if (op_own & (WQE_IIP | WQE_ILP)) {
+        int in = vxlan_inner(s, pkt, len, &outer);
+
+        if (in < 0) {
+            MLX4_UNIMPL("LSO with inner checksum bits on a packet that is not "
+                        "VXLAN (proto %u dport %u vxlan_port %u)",
+                        outer.proto, outer.dport, s->vxlan_port);
+            return;
+        }
+        parse_pkt(pkt, len, in, &inner);
+        t = &inner;
+        tunnel = true;
+        oipid = outer.ipver == 4 ? lduw_be_p(pkt + outer.l2len + 4) : 0;
+    }
+    if (t->l4off < 0 || t->proto != 6 || hdr > len || !mss) {
+        MLX4_UNIMPL("LSO on non-TCP packet (proto %u l4off %d hdr %u mss %u "
+                    "tunnel %d)",
+                    t->proto, t->l4off, hdr, mss, tunnel);
         return;
     }
-    if (op_own & (WQE_IIP | WQE_ILP)) {
-        MLX4_UNIMPL("LSO of encapsulated packets");
-    }
-    seq = ldl_be_p(pkt + pi.l4off + 4);
-    tflags = pkt[pi.l4off + 13];
-    ipid = pi.ipver == 4 ? lduw_be_p(pkt + pi.l2len + 4) : 0;
+    seq = ldl_be_p(pkt + t->l4off + 4);
+    tflags = pkt[t->l4off + 13];
+    ipid = t->ipver == 4 ? lduw_be_p(pkt + t->l2len + 4) : 0;
     while (off < len) {
         size_t n = MIN((size_t)mss, len - off);
         bool last = off + n >= len;
-        uint8_t *ip = seg + pi.l2len;
+        uint8_t *ip = seg + t->l2len;
 
         memcpy(seg, pkt, hdr);
         memcpy(seg + hdr, pkt + off, n);
-        if (pi.ipver == 4) {
-            stw_be_p(ip + 2, hdr - pi.l2len + n);
+        if (t->ipver == 4) {
+            stw_be_p(ip + 2, hdr - t->l2len + n);
             stw_be_p(ip + 4, ipid++);
         } else {
-            stw_be_p(ip + 4, hdr - pi.l2len - 40 + n);
+            stw_be_p(ip + 4, hdr - t->l2len - 40 + n);
         }
-        stl_be_p(seg + pi.l4off + 4, seq);
-        seg[pi.l4off + 13] = tflags & ~(last ? 0 : 0x09) & ~(first ? 0 : 0x80);
+        stl_be_p(seg + t->l4off + 4, seq);
+        seg[t->l4off + 13] = tflags & ~(last ? 0 : 0x09) & ~(first ? 0 : 0x80);
         seq += n;
-        tx_emit(s, qp, seg, hdr + n, flags | WQE_IP_CSUM | WQE_L4_CSUM, 0,
-                ins_vlan, vlan_tag);
+        if (tunnel) {
+            fill_ip_csum(seg, t);
+            fill_l4_csum(seg, hdr + n, t);
+            lso_fix_outer(seg, hdr + n, &outer, oipid++);
+            tx_emit(s, qp, seg, hdr + n, 0, 0, ins_vlan, vlan_tag);
+        } else {
+            tx_emit(s, qp, seg, hdr + n, flags | WQE_IP_CSUM | WQE_L4_CSUM, 0,
+                    ins_vlan, vlan_tag);
+        }
+        if (qp_counter(s, qp)) {
+            qp_counter(s, qp)->tx_tso_octets += hdr + n;
+        }
         off += n;
         first = false;
     }
@@ -372,6 +525,8 @@ static bool sq_read(Mlx4State *s, Mlx4Qp *qp, uint32_t idx, uint32_t pos,
         uint32_t n = MIN(len, ring - off);
         if (!mlx4_mtt_rw(s, qp->mtt, qp->pg_shift, qp->sq_off + off, b, n,
                          false)) {
+            MLX4_WARN("QP 0x%x (state %u): send WQE %u not readable",
+                      qp->qpn, qp->state, idx);
             return false;
         }
         b += n;
@@ -379,6 +534,31 @@ static bool sq_read(Mlx4State *s, Mlx4Qp *qp, uint32_t idx, uint32_t pos,
         off = 0;
     }
     return true;
+}
+
+static void rq_deliver(Mlx4State *s, Mlx4Qp *qp, int port, const uint8_t *in,
+                       size_t len, const PktInfo *pi0, uint32_t hash);
+
+/*
+ * RC SEND between two QPs of this device (RoCE loopback, as when both ends
+ * of a connection use local GIDs): the data goes straight into the receive
+ * queue of the remote QP. RoCE packets on the wire are not modelled.
+ */
+static void rc_send_local(Mlx4State *s, Mlx4Qp *qp, const uint8_t *data,
+                          uint32_t len)
+{
+    uint32_t rqpn = be32_to_cpu(qp->ctx.remote_qpn) & 0xffffff;
+    Mlx4Qp *dst = mlx4_find_qp(s, rqpn);
+    PktInfo none = { .l4off = -1 };
+
+    if (!dst || dst->st != 0 ||
+        (be32_to_cpu(dst->ctx.remote_qpn) & 0xffffff) != qp->qpn) {
+        MLX4_UNIMPL("RC send from QP 0x%x to QP 0x%x that is not a connected "
+                    "QP of this device (RoCE on the wire)",
+                    qp->qpn, rqpn);
+        return;
+    }
+    rq_deliver(s, dst, qp->port, data, len, &none, 0);
 }
 
 static void process_sq(Mlx4State *s, Mlx4Qp *qp)
@@ -454,7 +634,9 @@ static void process_sq(Mlx4State *s, Mlx4Qp *qp)
                 pos += 16;
             }
         }
-        if (ok && opcode != 0x00 && plen >= 14) {
+        if (ok && opcode == 0x0a && qp->st == 0) {
+            rc_send_local(s, qp, pkt, plen);
+        } else if (ok && opcode != 0x00 && plen >= 14) {
             if (qp->st != 7 && qp->st != 3) {
                 MLX4_UNIMPL("send on QP 0x%x with service type %u", qp->qpn,
                             qp->st);
@@ -717,8 +899,14 @@ static void rq_deliver(Mlx4State *s, Mlx4Qp *qp, int port, const uint8_t *in,
     if (((prod - qp->rq_head) & 0xffff) == 0) {
         MLX4_TRACE_PKT(s, "RX QP 0x%x: no posted WQE (prod %u head %u)",
                        qp->qpn, prod, qp->rq_head);
+        Mlx4Counter *c = qp_counter(s, qp);
+
         p->st.rx_dropped++;
         p->st.rx_nobuf++;
+        if (c) {
+            c->rx_nobuf_frames++;
+            c->rx_nobuf_octets += len;
+        }
         return;
     }
     cq = mlx4_find_cq(s, qp->cqn_recv);
@@ -759,6 +947,8 @@ static void rq_deliver(Mlx4State *s, Mlx4Qp *qp, int port, const uint8_t *in,
     if (qp->rq_stride > sizeof(w) ||
         !mlx4_mtt_rw(s, qp->mtt, qp->pg_shift, qp->rq_off + idx * qp->rq_stride,
                      w, qp->rq_stride, false)) {
+        MLX4_WARN("QP 0x%x (state %u): RX WQE %u not readable", qp->qpn,
+                  qp->state, idx);
         return;
     }
     for (pos = 0; pos + 16 <= qp->rq_stride && done < len; pos += 16) {
@@ -794,10 +984,8 @@ static void rq_deliver(Mlx4State *s, Mlx4Qp *qp, int port, const uint8_t *in,
     }
     qp->rq_head++;
     mlx4_write_cqe(s, cq, &cqe);
-    if (qp->ctx.pri_path.counter_index < MLX4EMU_MAX_COUNTERS) {
-        Mlx4Counter *c = &s->counters[qp->ctx.pri_path.counter_index];
-        c->rx_frames++;
-        c->rx_bytes += len;
+    if (qp_counter(s, qp)) {
+        counter_add(&qp_counter(s, qp)->rx, in, len);
     }
 }
 

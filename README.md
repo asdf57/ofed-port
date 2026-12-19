@@ -165,6 +165,10 @@ These patches use the new functions. The behavior does not change.
 >
 > On the reference system, item 1 is already off. Thus these differences have no effect there.
 >
+> Note: both drivers (OFED 4.9 and the kernel driver) set the inner checksum flags on all VXLAN packets.
+> They also do this when they do not use the checksum offload for the packet. The card ignores these flags
+> if the packet is not on the VXLAN port of the card. The checksums are then already correct. This has no effect.
+>
 > `ethtool -C` was on this list before. The problem was larger: kernel 6.1 did not register the mlx4 network interfaces.
 > Then eno1 and eno1d1 did not exist, and bond0 had no slaves. Patch 0307 fixes this problem. `ethtool -C` now works.
 
@@ -175,7 +179,8 @@ These patches use the new functions. The behavior does not change.
 - The DKMS modules are not signed. This is satisfactory if Secure Boot is off.
 - Tests in virtual machines show that these items work: the installation, the DKMS builds, the module load and `mst start`.
 - `tests/static/check-tree.sh` checks a built tree for the known problems of this kind. It fails on the old build and passes on the current build.
-- A test suite with an emulated card is in progress (`tests/`). Until it passes, the network interface registration and bonding are not verified.
-- SR-IOV virtual functions, RoCE traffic and `mlxconfig` need a test on a real ConnectX-3 Pro.
+- The test suite with an emulated card (`tests/`) passes. It verifies the network interface registration, bond0, failover, VXLAN, SR-IOV and RoCE devices.
+  The suite fails on a bundle without patch 0307, as it must.
+- RoCE traffic on the network, the real firmware and `mlxconfig` need a test on a real ConnectX-3 Pro.
 
 The research log is `NOTES.md`. The tag `bookworm-5.15-vm-verified` contains the earlier kernel 5.15 work.

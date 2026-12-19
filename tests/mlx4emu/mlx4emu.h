@@ -420,8 +420,19 @@ typedef struct Mlx4Rule {
     QTAILQ_ENTRY(Mlx4Rule) next;
 } Mlx4Rule;
 
+/* frames and octets by destination address type, one direction */
+typedef struct Mlx4CounterDir {
+    uint64_t uc_frames, uc_octets;
+    uint64_t mc_frames, mc_octets;
+    uint64_t bc_frames, bc_octets;
+} Mlx4CounterDir;
+
+/* an interface counter (QUERY_IF_STAT), basic and extended mode */
 typedef struct Mlx4Counter {
-    uint64_t rx_frames, rx_bytes, tx_frames, tx_bytes;
+    Mlx4CounterDir rx, tx;
+    uint64_t rx_nobuf_frames, rx_nobuf_octets;
+    uint64_t tx_dropped_frames, tx_dropped_octets;
+    uint64_t tx_tso_octets;
 } Mlx4Counter;
 
 typedef struct Mlx4PortStats {
@@ -488,6 +499,9 @@ typedef struct Mlx4State {
     Mlx4Counter counters[MLX4EMU_MAX_COUNTERS];
     uint8_t config_dev[0x100];
     uint16_t vxlan_port;
+    uint8_t if_cnt_mode; /* SET_IF_STAT: 0 basic, 1 extended counters */
+    /* last port pair reported by tx_inner_csum_untunneled() */
+    uint16_t last_untunneled_dport, last_untunneled_vxlan_port;
     uint8_t mod_stat_cfg[0x100];
     bool trace;
     bool trace_pkt; /* MLX4EMU_TRACE=2: also trace every packet */

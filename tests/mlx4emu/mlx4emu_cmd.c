@@ -142,6 +142,7 @@ void mlx4_cmd_reset_state(Mlx4State *s)
     memset(s->config_dev, 0, sizeof(s->config_dev));
     s->config_dev[0x83] = 0x22; /* rx csum mode: NON_TCP_UDP|L4 on both ports */
     s->vxlan_port = 0;
+    s->if_cnt_mode = 0;
     s->dmfs = false;
 }
 
@@ -184,7 +185,10 @@ void mlx4_write_cqe(Mlx4State *s, Mlx4Cq *cq, Mlx4Cqe *cqe)
     }
     cqe->owner_sr_opcode =
         (cqe->owner_sr_opcode & 0x7f) | ((cq->prod & nent) ? 0x80 : 0);
-    mlx4_mtt_rw(s, cq->mtt, cq->pg_shift, off, cqe, 31, true);
+    if (!mlx4_mtt_rw(s, cq->mtt, cq->pg_shift, off, cqe, 31, true)) {
+        MLX4_WARN("CQ 0x%x: CQE not written", cq->cqn);
+        return;
+    }
     mlx4_mtt_rw(s, cq->mtt, cq->pg_shift, off + 31, &cqe->owner_sr_opcode, 1,
                 true);
     cq->prod++;
@@ -294,7 +298,8 @@ static uint8_t cmd_query_dev_cap(Mlx4State *s, uint64_t out)
                      (1ull << 32) | (1ull << 34) |
                      (1ull << 40) | /* UC_LOOPBACK FCS_KEEP UDP_RSS */
                      (1ull << 41) | (1ull << 42) |
-                     (1ull << 48) | /* VEP_UC VEP_MC COUNTERS */
+                     (1ull << 48) | (1ull << 49) |
+                     /* VEP_UC VEP_MC COUNTERS IF_CNT_EXT */
                      (1ull << 52) | (1ull << 53) |
                      (1ull << 59) | /* RSS_IP_FRAG ETH_SCHED MNG_EV */
                      (1ull << 61) | (1ull << 62); /* 64B EQE/CQE */
@@ -351,6 +356,7 @@ static uint8_t cmd_query_dev_cap(Mlx4State *s, uint64_t out)
     put8(b, 0x66, 0);
     put8(b, 0x67, 16);
     put32(b, 0x68, MLX4EMU_MAX_COUNTERS);
+    put32(b, 0x6c, MLX4EMU_MAX_COUNTERS); /* extended mode counters */
     put32(b, 0x70,
           (1u << 16) | (1u << 18) |
               (1u << 19));      /* UPDATE_QP, SRC_CHECK_LB, LB_SRC_CHK */
@@ -862,9 +868,21 @@ static uint8_t cmd_qp_modify(Mlx4State *s, uint16_t op, uint8_t op_mod,
     }
     mbox_in(s, in, b, sizeof(b));
     qp->optpar = get32(b, 0);
-    if (op == OP_RST2INIT_QP || op == OP_INIT2RTR_QP || op == OP_INIT2INIT_QP ||
-        qp->state == 0) {
+    if (op == OP_RST2INIT_QP || qp->state == 0) {
         memcpy(&qp->ctx, b + 8, sizeof(qp->ctx));
+    } else if (op == OP_INIT2RTR_QP || op == OP_INIT2INIT_QP) {
+        /*
+         * The buffer (MTT, page size) and the doorbell record are taken at
+         * RST2INIT only (mlx4_qp_modify fills them for RST2INIT; mlx4_ib
+         * leaves them zero in later transitions).
+         */
+        Mlx4QpContext old = qp->ctx;
+
+        memcpy(&qp->ctx, b + 8, sizeof(qp->ctx));
+        qp->ctx.mtt_base_addr_h = old.mtt_base_addr_h;
+        qp->ctx.mtt_base_addr_l = old.mtt_base_addr_l;
+        qp->ctx.log_page_size = old.log_page_size;
+        qp->ctx.db_rec_addr = old.db_rec_addr;
     } else {
         /* later transitions: take the paths/params the driver passed */
         Mlx4QpContext *c = (Mlx4QpContext *)(b + 8);
@@ -1142,9 +1160,51 @@ static uint8_t cmd_dump_eth_stats(Mlx4State *s, uint64_t out, uint32_t in_mod)
     return CMD_STAT_OK;
 }
 
+/* frames, octets of the basic counter mode (sums of the extended ones) */
+static uint64_t dir_frames(const Mlx4CounterDir *d)
+{
+    return d->uc_frames + d->mc_frames + d->bc_frames;
+}
+
+static uint64_t dir_octets(const Mlx4CounterDir *d)
+{
+    return d->uc_octets + d->mc_octets + d->bc_octets;
+}
+
+/* struct mlx4_if_stat_ext, at offset 0x10 of the QUERY_IF_STAT mailbox */
+static void if_stat_ext(uint8_t *b, const Mlx4Counter *c)
+{
+    const uint32_t tx = 0x10 + 80 + 39 * 4; /* after rx and reserved[39] */
+
+    put64(b, 0x10, c->rx.uc_frames);
+    put64(b, 0x18, c->rx.uc_octets);
+    put64(b, 0x20, c->rx.mc_frames);
+    put64(b, 0x28, c->rx.mc_octets);
+    put64(b, 0x30, c->rx.bc_frames);
+    put64(b, 0x38, c->rx.bc_octets);
+    put64(b, 0x40, c->rx_nobuf_frames);
+    put64(b, 0x48, c->rx_nobuf_octets);
+    /* 0x50, 0x58: rx error frames/octets (the model has no bad frames) */
+    put64(b, tx + 0x00, c->tx.uc_frames);
+    put64(b, tx + 0x08, c->tx.uc_octets);
+    put64(b, tx + 0x10, c->tx.mc_frames);
+    put64(b, tx + 0x18, c->tx.mc_octets);
+    put64(b, tx + 0x20, c->tx.bc_frames);
+    put64(b, tx + 0x28, c->tx.bc_octets);
+    put64(b, tx + 0x30, c->tx_dropped_frames);
+    put64(b, tx + 0x38, c->tx_dropped_octets);
+    put64(b, tx + 0x40, dir_frames(&c->tx)); /* requested frames sent */
+    /* tx + 0x48: generated frames sent (none) */
+    put64(b, tx + 0x50, c->tx_tso_octets);
+}
+
+/*
+ * QUERY_IF_STAT: in_mod = counter index | bit 31 (reset after read). The
+ * layout follows the mode set with SET_IF_STAT (struct mlx4_counter).
+ */
 static uint8_t cmd_query_if_stat(Mlx4State *s, uint64_t out, uint32_t in_mod)
 {
-    uint8_t b[0x30] = { 0 };
+    uint8_t b[0x10 + 324] = { 0 };
     uint32_t idx = in_mod & 0xffffff;
     Mlx4Counter *c;
 
@@ -1152,18 +1212,33 @@ static uint8_t cmd_query_if_stat(Mlx4State *s, uint64_t out, uint32_t in_mod)
         return CMD_STAT_BAD_INDEX;
     }
     c = &s->counters[idx];
-    put8(b, 3, 0); /* basic counter mode */
-    put32(b, 4, 1);
-    put64(b, 0x10, c->rx_frames);
-    put64(b, 0x18, c->rx_bytes);
-    put64(b, 0x20, c->tx_frames);
-    put64(b, 0x28, c->tx_bytes);
+    put8(b, 3, s->if_cnt_mode);
+    put32(b, 4, 1); /* num_ifc */
+    if (s->if_cnt_mode == 1) {
+        if_stat_ext(b, c);
+    } else {
+        put64(b, 0x10, dir_frames(&c->rx));
+        put64(b, 0x18, dir_octets(&c->rx));
+        put64(b, 0x20, dir_frames(&c->tx));
+        put64(b, 0x28, dir_octets(&c->tx));
+    }
     if (out) {
-        mbox_out(s, out, b, sizeof(b));
+        mbox_out(s, out, b, s->if_cnt_mode == 1 ? sizeof(b) : 0x30);
     }
     if (in_mod & 0x80000000u) {
         memset(c, 0, sizeof(*c));
     }
+    return CMD_STAT_OK;
+}
+
+/* SET_IF_STAT: in_param selects the counter mode of all counters */
+static uint8_t cmd_set_if_stat(Mlx4State *s, uint64_t in_param)
+{
+    if (in_param > 1) {
+        MLX4_UNIMPL("SET_IF_STAT counter mode %" PRIu64, in_param);
+        return CMD_STAT_BAD_PARAM;
+    }
+    s->if_cnt_mode = in_param;
     return CMD_STAT_OK;
 }
 
@@ -1649,7 +1724,7 @@ uint8_t mlx4_exec_cmd(Mlx4State *s, uint16_t op, uint8_t op_mod,
     case OP_QUERY_IF_STAT:
         return cmd_query_if_stat(s, out, in_mod);
     case OP_SET_IF_STAT:
-        return CMD_STAT_OK;
+        return cmd_set_if_stat(s, in_param);
     case OP_SET_VLAN_FLTR:
         return CMD_STAT_OK;
     case OP_SET_MCAST_FLTR: {
