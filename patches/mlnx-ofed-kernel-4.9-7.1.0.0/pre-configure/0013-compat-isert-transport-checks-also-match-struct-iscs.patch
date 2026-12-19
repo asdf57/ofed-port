@@ -1,0 +1,86 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: asdf57 <53836417+asdf57@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 11:13:14 -0500
+Subject: [PATCH] compat: isert transport checks also match struct iscsit_conn
+
+5.18 renamed the iSCSI target's struct iscsi_conn to struct iscsit_conn.
+The checks for iscsit_transport.iscsit_get_sup_prot_ops and
+.iscsit_get_rx_pdu still declare their callbacks with struct iscsi_conn,
+fail on 6.1, and leave HAVE_ISCSIT_TRANSPORT_HAS_GET_SUP_PROT_OPS and
+HAVE_ISCSIT_TRANSPORT_ISCSIT_GET_RX_PDU undefined. isert then registers
+its transport without .iscsit_get_sup_prot_ops (and without T10-PI
+support), but the 6.1 target core calls that pointer without a NULL check
+in iscsi_target_login.c, on every login, which is a NULL pointer call.
+Without .iscsit_get_rx_pdu the 6.1 rx thread returns at once.
+
+Add iscsit_conn variants of both checks that define the same flags,
+like pre-configure 0009 did for the login/local_sockaddr checks. isert
+maps the old struct names when HAVE_ISCSIT_CMD is set.
+---
+ compat/config/rdma.m4 | 50 +++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 50 insertions(+)
+
+diff --git a/compat/config/rdma.m4 b/compat/config/rdma.m4
+index 0e0e5b8..8129fb7 100644
+--- a/compat/config/rdma.m4
++++ b/compat/config/rdma.m4
+@@ -9934,6 +9934,56 @@ AC_DEFUN([LINUX_CONFIG_COMPAT],
+ 		AC_MSG_RESULT(no)
+ 	])
+ 
++	dnl 5.18 renamed struct iscsi_conn to struct iscsit_conn, so the two
++	dnl checks above fail on 6.1. Without them isert leaves
++	dnl .iscsit_get_sup_prot_ops NULL, and the 6.1 target core calls it on
++	dnl every login. Check the new name too and define the same flags.
++	AC_MSG_CHECKING([if struct iscsit_transport has iscsit_get_sup_prot_ops taking struct iscsit_conn])
++	MLNX_BG_LB_LINUX_TRY_COMPILE([
++		#include <target/iscsi/iscsi_transport.h>
++
++		static enum target_prot_op get_sup_prot_ops(struct iscsit_conn *conn)
++		{
++			return 0;
++		}
++	],[
++		struct iscsit_transport it = {
++			.iscsit_get_sup_prot_ops = get_sup_prot_ops,
++		};
++
++		(void)it;
++		return 0;
++	],[
++		AC_MSG_RESULT(yes)
++		MLNX_AC_DEFINE(HAVE_ISCSIT_TRANSPORT_HAS_GET_SUP_PROT_OPS, 1,
++			[iscsit_transport has member iscsit_get_sup_prot_ops])
++	],[
++		AC_MSG_RESULT(no)
++	])
++
++	AC_MSG_CHECKING([if struct iscsit_transport has iscsit_get_rx_pdu taking struct iscsit_conn])
++	MLNX_BG_LB_LINUX_TRY_COMPILE([
++		#include <target/iscsi/iscsi_transport.h>
++
++		static void isert_get_rx_pdu(struct iscsit_conn *conn)
++		{
++			return;
++		}
++	],[
++		struct iscsit_transport it = {
++			.iscsit_get_rx_pdu = isert_get_rx_pdu,
++		};
++
++		(void)it;
++		return 0;
++	],[
++		AC_MSG_RESULT(yes)
++		MLNX_AC_DEFINE(HAVE_ISCSIT_TRANSPORT_ISCSIT_GET_RX_PDU, 1,
++			  [iscsit_get_rx_pdu is defined])
++	],[
++		AC_MSG_RESULT(no)
++	])
++
+ 	AC_MSG_CHECKING([if iscsi_target_core.h struct iscsi_conn has member login_sockaddr])
+ 	MLNX_BG_LB_LINUX_TRY_COMPILE([
+ 		#include <target/iscsi/iscsi_target_core.h>
+-- 
+2.56.1
+

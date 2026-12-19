@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: asdf57 <53836417+asdf57@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 11:04:21 -0500
+Subject: [PATCH 309/312] BACKPORT: mlx4_ib: copy the RoCE destination MAC with
+ ether_addr_copy()
+
+build_mlx_header() copies the 6-byte MAC with memcpy() into
+ud_header.eth.dmac_h, which is u8[4] (dmac_l follows). gcc already flags
+it (__write_overflow_field), and 6.1's run-time FORTIFY_SOURCE prints
+"memcpy: detected field-spanning write (size 6) of single field" with a
+WARN (tainting the kernel) on the first QP1/GSI send on a RoCE port.
+Use ether_addr_copy() as upstream mlx4_ib does (6.1 qp.c:3181); the
+smac_h line next to it already does.
+---
+ drivers/infiniband/hw/mlx4/qp.c | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/infiniband/hw/mlx4/qp.c b/drivers/infiniband/hw/mlx4/qp.c
+index fbc190d..6690173 100644
+--- a/drivers/infiniband/hw/mlx4/qp.c
++++ b/drivers/infiniband/hw/mlx4/qp.c
+@@ -3301,7 +3301,12 @@ static int build_mlx_header(struct mlx4_ib_sqp *sqp, const struct ib_ud_wr *wr,
+ 		mlx->sched_prio = cpu_to_be16(pcp);
+ 
+ 		ether_addr_copy(sqp->ud_header.eth.smac_h, ah->av.eth.s_mac);
+-		memcpy(sqp->ud_header.eth.dmac_h, ah->av.eth.mac, 6);
++		/* dmac_h is u8[4] followed by dmac_l; copy the whole MAC
++		 * with ether_addr_copy() like upstream. A 6-byte memcpy()
++		 * into dmac_h is a field-spanning write that 6.1's
++		 * FORTIFY_SOURCE reports with a WARN on the first RoCE QP1
++		 * send. */
++		ether_addr_copy(sqp->ud_header.eth.dmac_h, ah->av.eth.mac);
+ 		memcpy(&ctrl->srcrb_flags16[0], ah->av.eth.mac, 2);
+ 		memcpy(&ctrl->imm, ah->av.eth.mac + 2, 4);
+ 		memcpy(&in6, sgid.raw, sizeof(in6));
+-- 
+2.56.1
+

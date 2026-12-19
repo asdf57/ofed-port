@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: asdf57 <53836417+asdf57@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 11:03:40 -0500
+Subject: [PATCH] compat: add HAVE_NDO_ETH_IOCTL
+
+Since 5.15 ("dev_ioctl: split out ndo_eth_ioctl") the kernel hands
+SIOCSHWTSTAMP/SIOCGHWTSTAMP (and the MII ioctls) only to
+net_device_ops.ndo_eth_ioctl; ndo_do_ioctl no longer sees them. Add a
+check so mlx4_en can wire its timestamping ioctl there (backport 0311).
+---
+ compat/config/rdma.m4 | 26 ++++++++++++++++++++++++++
+ 1 file changed, 26 insertions(+)
+
+diff --git a/compat/config/rdma.m4 b/compat/config/rdma.m4
+index 3fd75f5..0e0e5b8 100644
+--- a/compat/config/rdma.m4
++++ b/compat/config/rdma.m4
+@@ -7539,6 +7539,32 @@ AC_DEFUN([LINUX_CONFIG_COMPAT],
+ 		AC_MSG_RESULT(no)
+ 	])
+ 
++	dnl 5.15 ("dev_ioctl: split out ndo_eth_ioctl"): SIOCSHWTSTAMP, SIOCGHWTSTAMP and the
++	dnl MII ioctls reach drivers only through ndo_eth_ioctl.
++	AC_MSG_CHECKING([if struct net_device_ops has ndo_eth_ioctl])
++	MLNX_BG_LB_LINUX_TRY_COMPILE([
++		#include <linux/netdevice.h>
++
++		static int test_eth_ioctl(struct net_device *dev,
++					  struct ifreq *ifr, int cmd)
++		{
++			return 0;
++		}
++	],[
++		struct net_device_ops ops = {
++			.ndo_eth_ioctl = test_eth_ioctl,
++		};
++
++		(void)ops;
++		return 0;
++	],[
++		AC_MSG_RESULT(yes)
++		MLNX_AC_DEFINE(HAVE_NDO_ETH_IOCTL, 1,
++			  [struct net_device_ops has ndo_eth_ioctl])
++	],[
++		AC_MSG_RESULT(no)
++	])
++
+ 	AC_MSG_CHECKING([if proc_fs.h has pde_data])
+ 	MLNX_BG_LB_LINUX_TRY_COMPILE([
+ 		#include <linux/proc_fs.h>
+-- 
+2.56.1
+

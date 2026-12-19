@@ -68,6 +68,26 @@ Runtime fixes. Without these patches, the build is correct but the driver fails 
   Since kernel 5.7, the kernel does not register a network interface if its driver supports `ethtool -C` but does not declare the supported coalesce settings.
   The patch adds this declaration with the same flags as the kernel mlx4_en driver.
   The patch also makes `ethtool -C` work.
+- **mlx4_en: send the hardware timestamp requests (PTP) to the driver on kernel 5.15 and later** ([patch](patches/mlnx-ofed-kernel-4.9-7.1.0.0/pre-configure/0012-compat-add-HAVE_NDO_ETH_IOCTL.patch)) ([patch](patches/mlnx-ofed-kernel-4.9-7.1.0.0/backports/0311-BACKPORT-mlx4_en-hardware-timestamp-ioctls-via-ndo_e.patch)).
+  Since kernel 5.15, the kernel sends `SIOCSHWTSTAMP` and `SIOCGHWTSTAMP` only to `.ndo_eth_ioctl`. OFED 4.9 used `.ndo_do_ioctl`.
+  Then `ptp4l` could not enable hardware timestamps. The patch sets `.ndo_eth_ioctl` to the same function.
+  The kernel 6.1 mlx4_en driver uses the same solution. Bonding also sends these requests through `.ndo_eth_ioctl`.
+- **Configure: let mlx4_core load mlx4_en and mlx4_ib** ([patch](patches/mlnx-ofed-kernel-4.9-7.1.0.0/pre-configure/0010-configure-don-t-block-request_module-when-building-i.patch)).
+  OFED disabled the automatic module load if the build ran in a Docker container. Then no network interfaces were created.
+  The patch removes this Docker check. A DKMS build on the node was not affected.
+- **RDMA core: update the RoCE addresses when bond membership changes** ([patch](patches/mlnx-ofed-kernel-4.9-7.1.0.0/pre-configure/0011-compat-detect-netdev_walk_all_-upper-lower-_dev_rcu-.patch)) ([patch](patches/mlnx-ofed-kernel-4.9-7.1.0.0/backports/0308-BACKPORT-RDMA-core-IPoIB-upper-lower-walk-callbacks-.patch)).
+  Kernel 5.10 changed the callback type of `netdev_walk_all_upper_dev_rcu()`. The old configure check failed on kernel 6.1.
+  Then the RDMA core ignored the bond events, and the RoCE GID table did not follow bond0.
+  The patch adds a configure check for the new type and changes the callbacks to `struct netdev_nested_priv`, as in the upstream kernel.
+- **mlx4_ib: copy the RoCE destination MAC address with `ether_addr_copy()`** ([patch](patches/mlnx-ofed-kernel-4.9-7.1.0.0/backports/0309-BACKPORT-mlx4_ib-copy-the-RoCE-destination-MAC-with-.patch)).
+  The old code copied 6 bytes into a 4-byte field. Kernel 6.1 shows a warning on the first RoCE connection.
+  The kernel 6.1 mlx4_ib driver uses the same line.
+- **IPoIB: declare the supported coalesce settings** ([patch](patches/mlnx-ofed-kernel-4.9-7.1.0.0/backports/0310-BACKPORT-IPoIB-declare-supported_coalesce_params-for.patch)).
+  This is the same problem as patch 0307. Without it, an IPoIB interface does not register on kernel 6.1. This applies only to InfiniBand ports.
+- **IPoIB: set the hardware address with `dev_addr_mod()`** ([patch](patches/mlnx-ofed-kernel-4.9-7.1.0.0/backports/0312-BACKPORT-IPoIB-write-dev-dev_addr-with-dev_addr_mod.patch)).
+  Kernel 5.17 and later do not allow direct writes to `dev->dev_addr`. The upstream IPoIB driver uses the same function. This applies only to InfiniBand ports.
+- **Configure: detect the iSCSI target functions with the kernel 5.18 names** ([patch](patches/mlnx-ofed-kernel-4.9-7.1.0.0/pre-configure/0013-compat-isert-transport-checks-also-match-struct-iscs.patch)).
+  Without this patch, the iSER target does not register `get_sup_prot_ops`. The kernel 6.1 target core calls this function at each login without a NULL check.
 - **DKMS: build only the mlx4 driver stack** ([patch](patches/mlnx-ofed-kernel-4.9-7.1.0.0/pre-configure/0007-dkms-default-to-the-mlx4-stack-only-no-mlx5-mlxfw.patch)).
   The mlx5 driver is not ported. If mlx5 is in the default module set, each DKMS build fails.
 
@@ -140,6 +160,7 @@ These patches use the new functions. The behavior does not change.
 - NVMe over Fabrics (mlnx-nvme) is not ported. The debian10 bundle does not contain nfsrdma or rdma-rxe.
 - The DKMS modules are not signed. This is satisfactory if Secure Boot is off.
 - Tests in virtual machines show that these items work: the installation, the DKMS builds, the module load and `mst start`.
+- `tests/static/check-tree.sh` checks a built tree for the known problems of this kind. It fails on the old build and passes on the current build.
 - A test suite with an emulated card is in progress (`tests/`). Until it passes, the network interface registration and bonding are not verified.
 - SR-IOV virtual functions, RoCE traffic and `mlxconfig` need a test on a real ConnectX-3 Pro.
 

@@ -1,0 +1,104 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: asdf57 <53836417+asdf57@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 11:03:31 -0500
+Subject: [PATCH] compat: detect netdev_walk_all_{upper,lower}_dev_rcu with
+ netdev_nested_priv
+
+5.10 ("net: introduce struct netdev_nested_priv") changed the callback of
+netdev_walk_all_upper_dev_rcu() and netdev_walk_all_lower_dev_rcu() to
+int (*)(struct net_device *, struct netdev_nested_priv *). The existing
+checks pass a void * callback, fail with -Wincompatible-pointer-types on
+6.1, and leave HAVE_NETDEV_WALK_ALL_{UPPER,LOWER}_DEV_RCU undefined. That
+compiles out USE_UPPER_INFO in roce_gid_mgmt.c (all bond CHANGEUPPER
+handling of the RoCE GID table), the lower-VLAN lookup in
+rdma_read_gid_l2_fields() and the IPoIB upper-device walk.
+
+Keep the old checks for kernels before 5.10 and add:
+- HAVE_NETDEV_NESTED_PRIV: struct netdev_nested_priv exists
+- a nested_priv variant of each walk check, defining the same
+  HAVE_NETDEV_WALK_ALL_{UPPER,LOWER}_DEV_RCU
+
+The callers are converted in backport 0308.
+---
+ compat/config/rdma.m4 | 65 +++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 65 insertions(+)
+
+diff --git a/compat/config/rdma.m4 b/compat/config/rdma.m4
+index 7fa0c08..3fd75f5 100644
+--- a/compat/config/rdma.m4
++++ b/compat/config/rdma.m4
+@@ -6992,6 +6992,71 @@ AC_DEFUN([LINUX_CONFIG_COMPAT],
+ 		AC_MSG_RESULT(no)
+ 	])
+ 
++	dnl 5.10 ("net: introduce struct netdev_nested_priv")
++	dnl changed the walk callbacks to take struct netdev_nested_priv *, so
++	dnl the two checks above fail and USE_UPPER_INFO (bond CHANGEUPPER
++	dnl handling in roce_gid_mgmt.c) is compiled out. Detect the new
++	dnl signature and define the same HAVE_ flags; HAVE_NETDEV_NESTED_PRIV
++	dnl tells the callers which callback type to use.
++	AC_MSG_CHECKING([if netdevice.h has struct netdev_nested_priv])
++	MLNX_BG_LB_LINUX_TRY_COMPILE([
++		#include <linux/netdevice.h>
++	],[
++		struct netdev_nested_priv priv = { .data = NULL };
++
++		return priv.flags;
++	],[
++		AC_MSG_RESULT(yes)
++		MLNX_AC_DEFINE(HAVE_NETDEV_NESTED_PRIV, 1,
++			  [struct netdev_nested_priv is defined])
++	],[
++		AC_MSG_RESULT(no)
++	])
++
++	AC_MSG_CHECKING([if netdevice.h has netdev_walk_all_upper_dev_rcu with netdev_nested_priv])
++	MLNX_BG_LB_LINUX_TRY_COMPILE([
++		#include <linux/netdevice.h>
++
++		static int netdev_upper_walk(struct net_device *upper,
++					     struct netdev_nested_priv *priv) {
++			return 0;
++		}
++	],[
++		struct net_device *ndev = NULL;
++		struct netdev_nested_priv priv = { .data = NULL };
++
++		netdev_walk_all_upper_dev_rcu(ndev, netdev_upper_walk, &priv);
++		return 0;
++	],[
++		AC_MSG_RESULT(yes)
++		MLNX_AC_DEFINE(HAVE_NETDEV_WALK_ALL_UPPER_DEV_RCU, 1,
++			  [netdev_walk_all_upper_dev_rcu is defined])
++	],[
++		AC_MSG_RESULT(no)
++	])
++
++	AC_MSG_CHECKING([if netdevice.h has netdev_walk_all_lower_dev_rcu with netdev_nested_priv])
++	MLNX_BG_LB_LINUX_TRY_COMPILE([
++		#include <linux/netdevice.h>
++
++		static int netdev_lower_walk(struct net_device *lower,
++					     struct netdev_nested_priv *priv) {
++			return 0;
++		}
++	],[
++		struct net_device *ndev = NULL;
++		struct netdev_nested_priv priv = { .data = NULL };
++
++		netdev_walk_all_lower_dev_rcu(ndev, netdev_lower_walk, &priv);
++		return 0;
++	],[
++		AC_MSG_RESULT(yes)
++		MLNX_AC_DEFINE(HAVE_NETDEV_WALK_ALL_LOWER_DEV_RCU, 1,
++			  [netdev_walk_all_lower_dev_rcu is defined])
++	],[
++		AC_MSG_RESULT(no)
++	])
++
+ 	AC_MSG_CHECKING([if netdevice.h has netdev_has_upper_dev_all_rcu])
+ 	MLNX_BG_LB_LINUX_TRY_COMPILE([
+ 		#include <linux/netdevice.h>
+-- 
+2.56.1
+

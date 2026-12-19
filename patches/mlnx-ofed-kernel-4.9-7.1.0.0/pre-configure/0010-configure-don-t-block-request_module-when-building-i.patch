@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: asdf57 <53836417+asdf57@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 11:02:55 -0500
+Subject: [PATCH] configure: don't block request_module() when building in
+ docker
+
+ofed_scripts/configure sets CONFIG_MLNX_BLOCK_REQUEST_MODULE=y whenever
+/.dockerenv exists or /proc/self/cgroup mentions docker. include/linux/kmod.h
+then turns request_module() and request_module_nowait() into a no-op that
+returns 0, so mlx4_core never loads mlx4_en or mlx4_ib, both at probe
+(mlx4_request_modules) and after a port type change. The netdevs then appear
+only if something else loads mlx4_en.
+
+That is meant for modules loaded inside the container. We use docker only to
+build modules that are installed on the host, so drop the detection. The
+explicit --block-request-module option still sets the flag.
+
+Check: mlx4_core.mod.c of a docker build lists __request_module.
+---
+ ofed_scripts/configure | 8 +++++---
+ 1 file changed, 5 insertions(+), 3 deletions(-)
+
+diff --git a/ofed_scripts/configure b/ofed_scripts/configure
+index 5efbea0..bc2e7db 100755
+--- a/ofed_scripts/configure
++++ b/ofed_scripts/configure
+@@ -1270,9 +1270,11 @@ if [ "X${CONFIG_NVME_TARGET_TCP}" == "Xm" ]; then
+     fi
+ fi
+ 
+-if [ -e "/.dockerenv" ] || (grep -q docker /proc/self/cgroup &>/dev/null); then
+-    CONFIG_MLNX_BLOCK_REQUEST_MODULE=y
+-fi
++# Upstream turns request_module() into a no-op whenever configure runs in a
++# container, for modules meant to be loaded inside that container. We only
++# use the container to build modules that are installed and loaded on the
++# host, where mlx4_core must be able to load mlx4_en/mlx4_ib itself (as the
++# in-tree driver does). Pass --block-request-module to get the old behaviour.
+ 
+ #
+ # Dummy modules for ULPs and storage:
+-- 
+2.56.1
+

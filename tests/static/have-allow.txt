@@ -1,0 +1,85 @@
+# HAVE_* flags that the Focal 5.4 reference build defines and the 6.1 build
+# does not, on purpose. check-tree.sh fails on any lost flag that is not in
+# this list, because a lost flag is often a configure check that a kernel
+# change broke while the feature still exists (as happened with
+# HAVE_NETDEV_WALK_ALL_UPPER_DEV_RCU; fixed by pre-configure 0011).
+#
+# Format: <flag> <tag> <reason>. Tags:
+#   GONE     the kernel API was removed or renamed; the OFED fallback (or a
+#            pre-configure compat header) covers it
+#   CHANGED  the API is still there with another signature or type; the
+#            other branch of the #ifdef matches 6.1
+#   UNUSED   only used by code that this package does not build (mlx5,
+#            NVMe host/target, LightNVM, TC offload)
+#   STALE    the kernel still has the API and the check is wrong for 6.1;
+#            left as is on purpose, reason given
+#
+# Reference: work/compare/build-A-focal-315/compat/config.h (Focal, OFED
+# 4.9-3.1.5.0). Kernel: Debian 6.1.0-59-amd64 (linux 6.1.195-1).
+
+# --- mlx4 stack: RDMA core, ib_ipoib, mlx4_core, mlx4_en, mlx_compat ---------
+HAVE_BPF_PROG_ADD_RET_STRUCT                 CHANGED  bpf_prog_add() returns void since 5.6; mlx4_en uses the void branch
+HAVE_CONST_READ_ONCE_SIZE                    GONE     __read_once_size() removed; compat compiler.h READ_ONCE is equivalent for scalars (audit #16)
+HAVE_DEVLINK_PARAMS_PUBLISHED                GONE     devlink_params_publish() removed; mlx4 devlink params/reload stay off (audit #8, NOTES gap 3)
+HAVE_DEVLINK_REGION_SNAPSHOT_CREATE_4_PARAM  CHANGED  devlink_region_snapshot_create() takes 3 arguments; crdump.c has that branch
+HAVE_DEVLINK_RELOAD_ENABLE                   GONE     devlink_reload_enable() removed in 5.16; mlx4 does not need it with reload off
+HAVE_GET_USER_PAGES_REMOTE_8_PARAMS          CHANGED  get_user_pages_remote() has 7 arguments; handled by backport 0302 (ODP only, mlx4 has no ODP)
+HAVE_GET_USER_PAGES_REMOTE_8_PARAMS_W_LOCKED CHANGED  same as above
+HAVE_IPV6_DST_LOOKUP_FLOW                    STALE    ipv6_stub moved to net/ipv6_stubs.h and the check includes only net/addrconf.h; addr.c falls back to ip6_route_output(), which resolves correctly (audit #10, not fixed: changes the RoCE IPv6 route lookup path without a test)
+HAVE_IPV6_STUB                               STALE    same as HAVE_IPV6_DST_LOOKUP_FLOW
+HAVE_IRQ_TO_DESC_EXPORTED                    GONE     irq_to_desc() is not exported on x86 since 5.11; mlx4_en uses its fallback (audit: NAPI OK)
+HAVE_MEMORY_H                                GONE     autoconf's own memory.h probe; the newer autoconf that regenerates compat/configure no longer runs it
+HAVE_MMGET_STILL_VALID                       GONE     mmget_still_valid() removed; pre-configure 0008 compat sched/mm.h
+HAVE_MMU_NOTIFIER_HAS_LOCK                   GONE     mm->mmu_notifier_mm renamed in 5.7; ODP compat only, unreachable on mlx4 (audit #17)
+HAVE_NDO_UDP_TUNNEL_ADD                      GONE     ndo_udp_tunnel_add removed in 5.9; mlx4_en VXLAN offload is not built (NOTES: not used)
+HAVE_NETIF_TX_NAPI_ADD                       GONE     renamed netif_napi_add_tx(); mlx4_en uses it (audit: NAPI OK)
+HAVE_PCI_IRQ_GET_NODE                        GONE     pci_irq_get_node() removed; compat pci.h fallback
+HAVE_PCI_POOL_ZALLOC                         GONE     pci_pool_* wrappers removed; mlx4 cmd.c uses dma_pool_zalloc()
+HAVE_PDE_DATA                                GONE     renamed pde_data() in 5.17; HAVE_PDE_DATA_LOWERCASE (pre-configure 0008)
+HAVE_PRANDOM_U32                             GONE     prandom_u32() removed in 6.1; compat-3.10.h maps it to get_random_u32() (pre-configure 0008)
+HAVE_XDP_CONVERT_TO_XDP_FRAME                GONE     renamed xdp_convert_buff_to_frame(); only the compat bpf.h define uses it, mlx4_en does not
+
+# --- blk-mq-rdma (built by this package) ------------------------------------
+HAVE_BLK_MQ_RDMA_MAP_QUEUES_MAP              GONE     linux/blk-mq-rdma.h is not in the 6.1.195 headers; backport 0305 handles block/blk-mq-rdma.c
+
+# --- not built: mlx5, TC offload ---------------------------------------------
+HAVE_DEBUGFS_CREATE_U8_RET_STRUCT            UNUSED   mlx5 only (also CHANGED: returns void)
+HAVE_DEVLINK_HEALTH_REPORT_SUPPORT           UNUSED   mlx5 only
+HAVE_DEVLINK_RELOAD_DISABLE                  UNUSED   mlx5 only (also GONE)
+HAVE_DMA_MAP_OPS_CACHE_SYNC                  UNUSED   mlx5 meddev only
+HAVE_DMA_MAP_OPS_MAP_RESOURCE                UNUSED   mlx5 meddev only
+HAVE_PAT_ENABLED_AS_FUNCTION                 UNUSED   mlx5 only (check includes asm/pat.h, now asm/memtype.h)
+HAVE_SET_DMA_OPS                             UNUSED   mlx5 meddev only (moved to linux/dma-map-ops.h)
+HAVE_TCF_EXTS_STATS_UPDATE                   UNUSED   mlx5 TC offload only
+HAVE_TCF_PEDIT_NKEYS                         UNUSED   mlx5 TC offload only (compat tc_pedit.h)
+HAVE_TCF_PEDIT_TCFP_KEYS_EX                  UNUSED   mlx5 TC offload only (compat cls_api.c is not built)
+HAVE_TC_SETUP_FLOW_ACTION_WITH_RTNL_HELD     UNUSED   TC offload only (compat_fix.h); tc_setup_flow_action() is gone in 6.1
+HAVE___FLOW_INDR_BLOCK_CB_REGISTER           UNUSED   TC offload only (compat_fix.h, pkt_cls.h)
+
+# --- not built: NVMe host/target, LightNVM -----------------------------------
+# Several of these are STALE for 6.1 (struct request and its helpers moved
+# from blkdev.h to blk-mq.h in 5.16, genhd.h was folded into blkdev.h), but
+# the NVMe modules are not part of this package's module set. Fix these
+# checks before enabling NVMe.
+HAVE_BIO_BI_DISK                             UNUSED   nvme only (also GONE)
+HAVE_BIO_INIT_3_PARAMS                       UNUSED   nvme target only (also CHANGED: 5 arguments)
+HAVE_BLKDEV_REQ_BVEC                         UNUSED   nvme only (STALE: now in blk-mq.h)
+HAVE_BLK_INTEGRITY_DEVICE_CAPABLE            UNUSED   nvme only (STALE: now in blk-integrity.h)
+HAVE_BLK_MAX_WRITE_HINTS                     UNUSED   nvme only (also GONE)
+HAVE_BLK_MQ_BUSY_TAG_ITER_FN_BOOL            UNUSED   nvme only (CHANGED: busy_tag_iter_fn has 2 arguments)
+HAVE_BLK_MQ_POLL_FN_1_ARG                    UNUSED   nvme only (also GONE)
+HAVE_BLK_RQ_APPEND_BIO                       UNUSED   lightnvm only (STALE: now in blk-mq.h)
+HAVE_BLK_RQ_NR_DISCARD_SEGMENTS              UNUSED   nvme only (STALE: now in blk-mq.h)
+HAVE_BLK_RQ_NR_PAYLOAD_BYTES                 UNUSED   nvme only (STALE: now in blk-mq.h)
+HAVE_BLK_RQ_NR_PHYS_SEGMENTS                 UNUSED   nvme only (STALE: now in blk-mq.h)
+HAVE_BLK_TYPES_REQ_HIPRI                     UNUSED   nvme only (also GONE)
+HAVE_BLK_TYPES_REQ_OP_DRV_OUT                UNUSED   nvme only (STALE: REQ_OP_DRV_OUT still exists)
+HAVE_DEVICE_ADD_DISK_3_ARGS                  UNUSED   nvme only (STALE: linux/genhd.h removed)
+HAVE_LIGHTNVM_H                              UNUSED   lightnvm only (also GONE)
+HAVE_MQ_RQ_STATE                             UNUSED   nvme only (STALE: now in blk-mq.h)
+HAVE_NVM_USER_VIO                            UNUSED   lightnvm only (also GONE)
+HAVE_REQUEST_MQ_HCTX                         UNUSED   nvme only (STALE: struct request now in blk-mq.h)
+HAVE_REQUEST_RQ_FLAGS                        UNUSED   nvme only (also GONE)
+HAVE_REQUEST_TO_QC_T                         UNUSED   nvme only (also GONE)
+HAVE_REQ_OP                                  UNUSED   nvme only (STALE: req_op() now in blk-mq.h)
+HAVE___BLKDEV_ISSUE_DISCARD                  UNUSED   nvme target only (CHANGED: fewer arguments)

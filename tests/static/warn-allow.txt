@@ -1,0 +1,27 @@
+# Compiler warnings that check-tree.sh accepts in make.log.
+#
+# One extended regular expression (grep -E) per line, matched against the
+# normalized warning: "<file>: warning: <text>", where <file> is relative to
+# the OFED tree, or KERNEL/... (kernel headers; for a relative path from the
+# kernel build directory, include/...). A warning located in a header ends
+# with " (in <file.c>:<function>)". Every entry needs a reason.
+
+# rw.c rdma_rw_ctx_wrs(): stock OFED has a "/* fallthrough */" comment
+# between "case RDMA_RW_MR:" and the code of that case; backport 0300 turns
+# it into "fallthrough;", which is then not followed by a label. It compiles
+# to nothing, so it is harmless. On 6.1 and on 5.4.
+^(KERNEL/)?include/linux/compiler_attributes\.h: warning: attribute 'fallthrough' not preceding a case label or default label \(in drivers/infiniband/core/rw\.c:rdma_rw_ctx_wrs\)$
+
+# device.c ib_core_cleanup(): flush_workqueue(system_unbound_wq) at module
+# unload. 6.1 only warns at compile time; at run time the flush works as on
+# 5.4. (Upstream 6.1 ib_core no longer has this flush.) Stock OFED code.
+^KERNEL/include/linux/workqueue\.h: warning: call to '__warn_flushing_systemwide_wq' declared with attribute warning: .* \(in drivers/infiniband/core/device\.c:ib_core_cleanup\)$
+
+# cma.c cma_ib_handler(): IB_CM_DREQ_ERROR falls through to
+# IB_CM_DREQ_RECEIVED on purpose ("/* fall through */" comment on the same
+# line, which gcc 12 does not accept). Stock OFED code.
+^drivers/infiniband/core/cma\.c: warning: this statement may fall through \[-Wimplicit-fallthrough=\]$
+
+# addr.c: the "put:" label is unused for the HAVE_* combination of Focal 5.4.
+# Focal reference build only; stock OFED code.
+^drivers/infiniband/core/addr\.c: warning: label 'put' defined but not used \[-Wunused-label\]$

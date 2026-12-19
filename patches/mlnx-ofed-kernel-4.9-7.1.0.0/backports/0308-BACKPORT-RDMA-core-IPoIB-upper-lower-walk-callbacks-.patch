@@ -1,0 +1,159 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: asdf57 <53836417+asdf57@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 11:04:15 -0500
+Subject: [PATCH 308/312] BACKPORT: RDMA core, IPoIB: upper/lower walk
+ callbacks take netdev_nested_priv
+
+Since 5.10 ("net: introduce struct netdev_nested_priv") the callbacks of
+netdev_walk_all_upper_dev_rcu() and netdev_walk_all_lower_dev_rcu() take a
+struct netdev_nested_priv * instead of void *. Convert the three users the
+way upstream did (RDMA/IPoIB follow-ups to that commit): the data pointer
+goes in priv.data.
+- roce_gid_mgmt.c: netdev_upper_walk(), used by handle_netdev_upper()
+- cache.c: get_lower_dev_vlan(), used by rdma_read_gid_l2_fields()
+- ipoib_main.c: ipoib_upper_walk(), used by ipoib_get_net_dev_match_addr()
+
+Needs pre-configure 0011, which defines HAVE_NETDEV_WALK_ALL_*_DEV_RCU and
+HAVE_NETDEV_NESTED_PRIV for the new signature. Before it, USE_UPPER_INFO
+was undefined on 6.1, so the RoCE GID table ignored NETDEV_CHANGEUPPER
+(bond enslave/release/failover) and the VLAN id of a lower VLAN device.
+---
+ drivers/infiniband/core/cache.c           | 17 +++++++++++++++++
+ drivers/infiniband/core/roce_gid_mgmt.c   | 17 +++++++++++++++++
+ drivers/infiniband/ulp/ipoib/ipoib_main.c | 15 +++++++++++++++
+ 3 files changed, 49 insertions(+)
+
+diff --git a/drivers/infiniband/core/cache.c b/drivers/infiniband/core/cache.c
+index 00377ba..d2802d6 100644
+--- a/drivers/infiniband/core/cache.c
++++ b/drivers/infiniband/core/cache.c
+@@ -1347,9 +1347,17 @@ struct net_device *rdma_read_gid_attr_ndev_rcu(const struct ib_gid_attr *attr)
+ EXPORT_SYMBOL(rdma_read_gid_attr_ndev_rcu);
+ 
+ #ifdef HAVE_NETDEV_WALK_ALL_LOWER_DEV_RCU
++#ifdef HAVE_NETDEV_NESTED_PRIV
++/* 5.10+: the walk callback gets a struct netdev_nested_priv */
++static int get_lower_dev_vlan(struct net_device *lower_dev,
++			      struct netdev_nested_priv *priv)
++{
++	u16 *vlan_id = (u16 *)priv->data;
++#else
+ static int get_lower_dev_vlan(struct net_device *lower_dev, void *data)
+ {
+ 	u16 *vlan_id = data;
++#endif
+ 
+ 	if (is_vlan_dev(lower_dev))
+ 		*vlan_id = vlan_dev_vlan_id(lower_dev);
+@@ -1396,8 +1404,17 @@ int rdma_read_gid_l2_fields(const struct ib_gid_attr *attr,
+ 			 * device is vlan device, consider vlan id of the
+ 			 * the lower vlan device for this gid entry.
+ 			 */
++#ifdef HAVE_NETDEV_NESTED_PRIV
++			struct netdev_nested_priv priv = {
++				.data = (void *)vlan_id,
++			};
++
++			netdev_walk_all_lower_dev_rcu(attr->ndev,
++					get_lower_dev_vlan, &priv);
++#else
+ 			netdev_walk_all_lower_dev_rcu(attr->ndev,
+ 					get_lower_dev_vlan, vlan_id);
++#endif
+ #endif
+ 		}
+ 	}
+diff --git a/drivers/infiniband/core/roce_gid_mgmt.c b/drivers/infiniband/core/roce_gid_mgmt.c
+index 24268fd..778aa93 100644
+--- a/drivers/infiniband/core/roce_gid_mgmt.c
++++ b/drivers/infiniband/core/roce_gid_mgmt.c
+@@ -557,10 +557,20 @@ struct upper_list {
+ 	struct net_device *upper;
+ };
+ 
++#ifdef HAVE_NETDEV_NESTED_PRIV
++/* 5.10+: the walk callback gets a struct netdev_nested_priv */
++static int netdev_upper_walk(struct net_device *upper,
++			     struct netdev_nested_priv *priv)
++#else
+ static int netdev_upper_walk(struct net_device *upper, void *data)
++#endif
+ {
+ 	struct upper_list *entry = kmalloc(sizeof(*entry), GFP_ATOMIC);
++#ifdef HAVE_NETDEV_NESTED_PRIV
++	struct list_head *upper_list = (struct list_head *)priv->data;
++#else
+ 	struct list_head *upper_list = data;
++#endif
+ 
+ 	if (!entry)
+ 		return 0;
+@@ -593,6 +603,9 @@ static void handle_netdev_upper(struct ib_device *ib_dev, u8 port,
+ 	struct upper_list *upper_iter;
+ 	struct upper_list *upper_temp;
+ 	LIST_HEAD(upper_list);
++#if defined(HAVE_NETDEV_WALK_ALL_UPPER_DEV_RCU) && defined(HAVE_NETDEV_NESTED_PRIV)
++	struct netdev_nested_priv priv = { .data = (void *)&upper_list };
++#endif
+ 
+ #ifdef MLX_USE_LAG_COMPAT
+ 	rtnl_lock();
+@@ -620,7 +633,11 @@ static void handle_netdev_upper(struct ib_device *ib_dev, u8 port,
+ 		entry->upper = upper;
+ 	}
+ #else /* HAVE_NETDEV_WALK_ALL_UPPER_DEV_RCU */
++#ifdef HAVE_NETDEV_NESTED_PRIV
++	netdev_walk_all_upper_dev_rcu(ndev, netdev_upper_walk, &priv);
++#else
+ 	netdev_walk_all_upper_dev_rcu(ndev, netdev_upper_walk, &upper_list);
++#endif
+ #endif /* HAVE_NETDEV_WALK_ALL_UPPER_DEV_RCU */
+ 	rcu_read_unlock();
+ #ifdef MLX_USE_LAG_COMPAT
+diff --git a/drivers/infiniband/ulp/ipoib/ipoib_main.c b/drivers/infiniband/ulp/ipoib/ipoib_main.c
+index e928d22..16a08fd 100644
+--- a/drivers/infiniband/ulp/ipoib/ipoib_main.c
++++ b/drivers/infiniband/ulp/ipoib/ipoib_main.c
+@@ -426,9 +426,17 @@ struct ipoib_walk_data {
+ };
+ 
+ #ifdef HAVE_NETDEV_WALK_ALL_UPPER_DEV_RCU
++#ifdef HAVE_NETDEV_NESTED_PRIV
++/* 5.10+: the walk callback gets a struct netdev_nested_priv */
++static int ipoib_upper_walk(struct net_device *upper,
++			    struct netdev_nested_priv *priv)
++{
++	struct ipoib_walk_data *data = (struct ipoib_walk_data *)priv->data;
++#else
+ static int ipoib_upper_walk(struct net_device *upper, void *_data)
+ {
+ 	struct ipoib_walk_data *data = _data;
++#endif
+ 	int ret = 0;
+ 
+ 	if (ipoib_is_dev_match_addr_rcu(data->addr, upper)) {
+@@ -458,6 +466,8 @@ static struct net_device *ipoib_get_net_dev_match_addr(
+ 	};
+ #ifndef HAVE_NETDEV_WALK_ALL_UPPER_DEV_RCU
+ 	struct net_device *upper;
++#elif defined(HAVE_NETDEV_NESTED_PRIV)
++	struct netdev_nested_priv priv;
+ #endif
+ 
+ 	rcu_read_lock();
+@@ -467,7 +477,12 @@ static struct net_device *ipoib_get_net_dev_match_addr(
+ 		goto out;
+ 	}
+ #ifdef HAVE_NETDEV_WALK_ALL_UPPER_DEV_RCU
++#ifdef HAVE_NETDEV_NESTED_PRIV
++	priv.data = (void *)&data;
++	netdev_walk_all_upper_dev_rcu(dev, ipoib_upper_walk, &priv);
++#else
+ 	netdev_walk_all_upper_dev_rcu(dev, ipoib_upper_walk, &data);
++#endif
+ #else
+ 	for_each_netdev(&init_net, upper) {
+                 if (ipoib_is_dev_match_addr_rcu(addr, upper)) {
+-- 
+2.56.1
+

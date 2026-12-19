@@ -1,0 +1,101 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: asdf57 <53836417+asdf57@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 11:04:47 -0500
+Subject: [PATCH 312/312] BACKPORT: IPoIB: write dev->dev_addr with
+ dev_addr_mod()
+
+Since 5.17 dev->dev_addr is const and lives in the dev_addrs list; the
+kernel keeps a shadow copy, and dev_addr_check() (called from dev_open,
+dev_addr_mod and dev_addr_flush) prints netdev_WARN("Incorrect
+netdev->dev_addr") when a driver wrote it directly. Four of these
+writes are memcpy() calls (the four -Wdiscarded-qualifiers warnings on
+6.1); the fifth, the subnet prefix update in ipoib_dev_addr_changed_valid(),
+writes through a cast pointer and is silent at compile time.
+
+Use dev_addr_mod() like upstream IPoIB (ipoib_main.c, ipoib_ib.c on
+6.1), including for the child interface copy, where upstream uses
+__dev_addr_set(), which is dev_addr_mod() at offset 0. On kernels
+without dev_addr_mod() (HAVE_DEV_ADDR_MOD unset) the compat netdevice.h
+from pre-configure 0008 provides it as a plain memcpy().
+---
+ drivers/infiniband/ulp/ipoib/ipoib_ib.c   | 11 ++++++-----
+ drivers/infiniband/ulp/ipoib/ipoib_main.c |  8 ++++----
+ 2 files changed, 10 insertions(+), 9 deletions(-)
+
+diff --git a/drivers/infiniband/ulp/ipoib/ipoib_ib.c b/drivers/infiniband/ulp/ipoib/ipoib_ib.c
+index 72d8a81..3776291 100644
+--- a/drivers/infiniband/ulp/ipoib/ipoib_ib.c
++++ b/drivers/infiniband/ulp/ipoib/ipoib_ib.c
+@@ -1176,13 +1176,11 @@ static bool ipoib_dev_addr_changed_valid(struct ipoib_dev_priv *priv)
+ {
+ 	union ib_gid search_gid;
+ 	union ib_gid gid0;
+-	union ib_gid *netdev_gid;
+ 	int err;
+ 	u16 index;
+ 	u8 port;
+ 	bool ret = false;
+ 
+-	netdev_gid = (union ib_gid *)(priv->dev->dev_addr + 4);
+ 	if (rdma_query_gid(priv->ca, priv->port, 0, &gid0))
+ 		return false;
+ 
+@@ -1192,7 +1190,9 @@ static bool ipoib_dev_addr_changed_valid(struct ipoib_dev_priv *priv)
+ 	 * to do it later
+ 	 */
+ 	priv->local_gid.global.subnet_prefix = gid0.global.subnet_prefix;
+-	netdev_gid->global.subnet_prefix = gid0.global.subnet_prefix;
++	/* 5.17+ dev_addr is const: no writes through a cast pointer */
++	dev_addr_mod(priv->dev, 4, (u8 *)&gid0.global.subnet_prefix,
++		     sizeof(gid0.global.subnet_prefix));
+ 	search_gid.global.subnet_prefix = gid0.global.subnet_prefix;
+ 
+ 	search_gid.global.interface_id = priv->local_gid.global.interface_id;
+@@ -1254,8 +1254,9 @@ static bool ipoib_dev_addr_changed_valid(struct ipoib_dev_priv *priv)
+ 			if (!test_bit(IPOIB_FLAG_DEV_ADDR_CTRL, &priv->flags)) {
+ 				memcpy(&priv->local_gid, &gid0,
+ 				       sizeof(priv->local_gid));
+-				memcpy(priv->dev->dev_addr + 4, &gid0,
+-				       sizeof(priv->local_gid));
++				/* 5.17+ dev_addr is const */
++				dev_addr_mod(priv->dev, 4, (u8 *)&gid0,
++					     sizeof(priv->local_gid));
+ 				ret = true;
+ 			}
+ 		}
+diff --git a/drivers/infiniband/ulp/ipoib/ipoib_main.c b/drivers/infiniband/ulp/ipoib/ipoib_main.c
+index 16a08fd..e7803b2 100644
+--- a/drivers/infiniband/ulp/ipoib/ipoib_main.c
++++ b/drivers/infiniband/ulp/ipoib/ipoib_main.c
+@@ -2237,8 +2237,8 @@ static int ipoib_parent_init(struct net_device *ndev)
+ 			priv->ca->name, priv->port, result);
+ 		return result;
+ 	}
+-	memcpy(priv->dev->dev_addr + 4, priv->local_gid.raw,
+-	       sizeof(union ib_gid));
++	/* 5.17+ dev_addr is const; compat netdevice.h has dev_addr_mod() */
++	dev_addr_mod(priv->dev, 4, priv->local_gid.raw, sizeof(union ib_gid));
+ 
+ 	SET_NETDEV_DEV(priv->dev, priv->ca->dev.parent);
+ 
+@@ -2262,7 +2262,7 @@ static void ipoib_child_init(struct net_device *ndev)
+ 
+ 	priv->max_ib_mtu = ppriv->max_ib_mtu;
+ 	set_bit(IPOIB_FLAG_SUBINTERFACE, &priv->flags);
+-	memcpy(priv->dev->dev_addr, ppriv->dev->dev_addr, INFINIBAND_ALEN);
++	dev_addr_mod(priv->dev, 0, ppriv->dev->dev_addr, INFINIBAND_ALEN);
+ 	memcpy(&priv->local_gid, &ppriv->local_gid, sizeof(priv->local_gid));
+ }
+ 
+@@ -2768,7 +2768,7 @@ static void set_base_guid(struct ipoib_dev_priv *priv, union ib_gid *gid)
+ 	memcpy(&priv->local_gid.global.interface_id,
+ 	       &gid->global.interface_id,
+ 	       sizeof(gid->global.interface_id));
+-	memcpy(netdev->dev_addr + 4, &priv->local_gid, sizeof(priv->local_gid));
++	dev_addr_mod(netdev, 4, (u8 *)&priv->local_gid, sizeof(priv->local_gid));
+ 	clear_bit(IPOIB_FLAG_DEV_ADDR_SET, &priv->flags);
+ 
+ 	netif_addr_unlock_bh(netdev);
+-- 
+2.56.1
+

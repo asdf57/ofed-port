@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: asdf57 <53836417+asdf57@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 11:04:36 -0500
+Subject: [PATCH 311/312] BACKPORT: mlx4_en: hardware timestamp ioctls via
+ ndo_eth_ioctl on 5.15+
+
+Since 5.15 ("dev_ioctl: split out ndo_eth_ioctl") the kernel passes
+SIOCSHWTSTAMP and SIOCGHWTSTAMP only to ndo_eth_ioctl. mlx4_en_ioctl()
+handles nothing else, but was still wired as ndo_do_ioctl, so on 6.1
+hwstamp_ctl and ptp4l got -EOPNOTSUPP. Wire it as ndo_eth_ioctl, like the
+in-tree driver, in both the base ops and the master (SR-IOV PF) copy.
+
+Needs HAVE_NDO_ETH_IOCTL from pre-configure 0012.
+---
+ drivers/net/ethernet/mellanox/mlx4/en_netdev.c | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/drivers/net/ethernet/mellanox/mlx4/en_netdev.c b/drivers/net/ethernet/mellanox/mlx4/en_netdev.c
+index 864c606..4bcc0c3 100644
+--- a/drivers/net/ethernet/mellanox/mlx4/en_netdev.c
++++ b/drivers/net/ethernet/mellanox/mlx4/en_netdev.c
+@@ -4220,7 +4220,12 @@ static struct net_device_ops mlx4_netdev_base_ops = {
+ #else
+ 	.ndo_change_mtu		= mlx4_en_change_mtu,
+ #endif
++#ifdef HAVE_NDO_ETH_IOCTL
++	/* 5.15+: SIOC[SG]HWTSTAMP only reach ndo_eth_ioctl (as upstream) */
++	.ndo_eth_ioctl		= mlx4_en_ioctl,
++#else
+ 	.ndo_do_ioctl		= mlx4_en_ioctl,
++#endif
+ 	.ndo_tx_timeout		= mlx4_en_tx_timeout,
+ #ifdef MLX4_EN_VLGRP
+ 	.ndo_vlan_rx_register	= mlx4_en_vlan_rx_register,
+@@ -4640,7 +4645,11 @@ static void mlx4_en_set_netdev_ops(struct mlx4_en_priv *priv)
+ 		priv->dev_ops.ndo_get_vf_stats = mlx4_en_get_vf_stats;
+ #endif
+ 		priv->dev_ops.ndo_get_vf_config = mlx4_en_get_vf_config;
++#ifdef HAVE_NDO_ETH_IOCTL
++		priv->dev_ops.ndo_eth_ioctl = mlx4_en_ioctl;
++#else
+ 		priv->dev_ops.ndo_do_ioctl = mlx4_en_ioctl;
++#endif
+ 	}
+ 
+ 	if (priv->mdev->dev->caps.force_vlan[priv->port - 1])
+-- 
+2.56.1
+
