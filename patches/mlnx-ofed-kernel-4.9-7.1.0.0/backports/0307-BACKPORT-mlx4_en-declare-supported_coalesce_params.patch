@@ -1,0 +1,35 @@
+From c05bf14ebafbb77a06323ecaf9d252d6a3ed625e Mon Sep 17 00:00:00 2001
+From: asdf57 <53836417+asdf57@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 10:39:28 -0500
+Subject: [PATCH 307/308] BACKPORT: mlx4_en: declare supported_coalesce_params
+
+Since 5.7, register_netdevice() calls ethtool_check_ops(), which rejects
+(WARN + -EINVAL) any ethtool_ops that has .set_coalesce without
+.supported_coalesce_params, so on 6.1 no mlx4_en netdev could be
+registered. Declare the same mask as upstream mlx4_en; it covers every
+field mlx4_en_set_coalesce() reads.
+---
+ drivers/net/ethernet/mellanox/mlx4/en_ethtool.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/drivers/net/ethernet/mellanox/mlx4/en_ethtool.c b/drivers/net/ethernet/mellanox/mlx4/en_ethtool.c
+index 7986974..b60f8ad 100644
+--- a/drivers/net/ethernet/mellanox/mlx4/en_ethtool.c
++++ b/drivers/net/ethernet/mellanox/mlx4/en_ethtool.c
+@@ -3231,6 +3231,13 @@ static int mlx4_en_set_phys_id(struct net_device *dev,
+ #endif
+ 
+ const struct ethtool_ops mlx4_en_ethtool_ops = {
++#ifdef HAVE_SUPPORTED_COALESCE_PARAM
++	/* 5.7+: register_netdev() rejects ops with set_coalesce but no mask */
++	.supported_coalesce_params = ETHTOOL_COALESCE_USECS |
++				     ETHTOOL_COALESCE_MAX_FRAMES |
++				     ETHTOOL_COALESCE_TX_MAX_FRAMES_IRQ |
++				     ETHTOOL_COALESCE_PKT_RATE_RX_USECS,
++#endif
+ 	.get_drvinfo = mlx4_en_get_drvinfo,
+ #ifdef HAVE_ETHTOOL_xLINKSETTINGS
+ 	.get_link_ksettings = mlx4_en_get_link_ksettings,
+-- 
+2.56.1
+

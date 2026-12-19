@@ -40,26 +40,29 @@ automatically for new Debian kernels.
 
 ## Differences from the Focal driver (OFED 4.9-3.1.5.0 on Ubuntu 5.4)
 
-> **Warning:** on Debian's 6.1 kernel, four things behave differently from the older driver. OFED 4.9
+> **Warning:** on Debian's 6.1 kernel, three things behave differently from the older driver. OFED 4.9
 > doesn't support the newer kernel interfaces involved; the patches here don't cause them. Everything
 > else matches: module parameters are identical, and the patches compile to the same driver logic on
 > Focal's kernel (see `compare/` and NOTES.md).
 >
 > 1. **VXLAN offload** is never enabled (the kernel's VXLAN-port interface changed in 5.9). Check a
 >    current node with `ethtool -k <mlx4 iface> | grep udp_tnl`: `off [fixed]` there means nothing changes.
-> 2. **`ethtool -C`** (manual interrupt coalescing) fails with "Operation not supported". The default
->    adaptive coalescing still works.
-> 3. **`devlink dev param`** shows no mlx4 parameters. The module options (`/etc/modprobe.d`) still work.
-> 4. **NAPI polling** can't check IRQ affinity, so it uses the driver's packet-count fallback.
+> 2. **`devlink dev param`** shows no mlx4 parameters. The module options (`/etc/modprobe.d`) still work.
+> 3. **NAPI polling** can't check IRQ affinity, so it uses the driver's packet-count fallback.
 >    No configuration or functional change.
 >
-> On the reference system, (1) is already off and (2) is at defaults, so none of these change anything there.
+> On the reference system, (1) is already off, so none of these change anything there.
+>
+> `ethtool -C` used to be on this list. It was worse than listed: 6.1 refused to register the mlx4
+> netdevs at all (no eno1/eno1d1, so bond0 had no slaves). Backport 0307 fixes it, and `ethtool -C`
+> works like on Focal.
 
 ## Not supported
 - mlx5 (ConnectX-4 and newer) is not built
 - NVMe over Fabrics (mlnx-nvme) is not ported; nfsrdma/rdma-rxe are not in the debian10 bundle
 - DKMS modules are unsigned (fine without Secure Boot)
-- Verified in VMs only (no mlx4 hardware in a VM): install, DKMS builds, module load, mst start.
+- Verified in VMs only: install, DKMS builds, module load, mst start. An emulated-card test suite
+  (tests/) is in progress; until it passes, netdev registration and bonding are unverified.
   SR-IOV VFs, RoCE traffic and mlxconfig on a real CX3 Pro still need a hardware test.
 
 Research log: NOTES.md. Earlier 5.15 state: tag `bookworm-5.15-vm-verified`.
