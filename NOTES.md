@@ -187,3 +187,9 @@ Gap 1 therefore changes nothing vs Focal. log_num_mgm_entry_size=-10 is the driv
 Field check 2: ethtool -c on the bond0 mlx4_en slaves matches the driver defaults (adaptive rx on,
 rx 16us/44, tx 16us/16, rate 400000/450000, usecs-low/high 0/128): nobody tunes coalescing, so gap 2
 (ethtool -C rejected on 6.1) doesn't affect these nodes. None of the four gaps apply.
+
+## 2026-12-19: kernel version pin
+Tested kernel: Debian bookworm-security linux 6.1.195-1 (ABI 6.1.0-59-amd64). Debian 6.1.192-2 (ABI 6.1.0-56,
+from snapshot.debian.org) FAILS: its headers flip HAVE_BLK_MQ_RDMA_MAP_QUEUES_MAP on, which selects the other
+branch of block/blk-mq-rdma.c ("return blk_mq_map_queues(map)", void since 6.1); 0305 only fixed the
+set->map[0] branch. Lesson: Debian 6.1 point releases can flip configure checks; pin the tested kernel.
