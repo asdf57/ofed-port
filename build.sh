@@ -1,43 +1,101 @@
 #!/bin/bash
-# One-step build of MLNX_OFED 4.9 LTS + MFT for Debian 12 (bookworm), ConnectX-3/-3 Pro (mlx4).
 #
-# Put in inputs/ (all from NVIDIA, unmodified):
-#   MLNX_OFED_LINUX-4.9-7.1.0.0-debian10.0-x86_64.tgz   (carries every source package)
-#   mft-4.15.1-9-x86_64-deb.tgz                         (the MFT release matching OFED 4.9-7.1.0.0)
-#   optional: vendor firmware-nic-*.deb                  (copied to out/ unchanged; not built)
+# One-step build of MLNX_OFED 4.9 LTS + MFT for Debian 12 (bookworm),
+# for ConnectX-3 / ConnectX-3 Pro (mlx4). Needs only docker.
 #
-# Run:  ./build.sh            (needs only docker)
+# Inputs (put in inputs/, all unmodified):
+#   MLNX_OFED_LINUX-4.9-7.1.0.0-debian10.0-x86_64.tgz   NVIDIA; carries every source package
+#   mft-4.15.1-9-x86_64-deb.tgz                         NVIDIA; the MFT release for OFED 4.9-7.1.0.0
+#   firmware-nic-*.deb                                  optional, vendor firmware; copied to out/ as is
 #
-# Get in out/:
-#   mft-4.15.1-9-bookworm-x86_64-deb.tgz          -> tar -xzf, cd, ./install.sh
-#   MLNX_OFED_LINUX-4.9-7.1.0.0-bookworm-x86_64.iso -> mount -o ro,loop; ./mlnxofedinstall --force
-#   firmware-nic-*.deb (if given), SHA256SUMS
+# Usage:
+#   ./build.sh                  (NO_COLOR=1 ./build.sh for plain output)
+#
+# Outputs (in out/):
+#   mft-4.15.1-9-bookworm-x86_64-deb.tgz              tar -xzf, cd into it, ./install.sh
+#   MLNX_OFED_LINUX-4.9-7.1.0.0-bookworm-x86_64.iso   mount -o ro,loop, ./mlnxofedinstall --force
+#   firmware-nic-*.deb                                only if given as input
+#   SHA256SUMS
+#
+
 set -euo pipefail
+
+OFED_TGZ=MLNX_OFED_LINUX-4.9-7.1.0.0-debian10.0-x86_64.tgz
+MFT_TGZ=mft-4.15.1-9-x86_64-deb.tgz
+IMAGE=ofed49-bookworm
+PLATFORM=linux/amd64        # x86_64 packages; on Apple silicon this runs under emulation
+
 here=$(cd "$(dirname "$0")" && pwd)
-inp=$here/inputs
+inputs=$here/inputs
 out=$here/out
 
-need() {
-  local f=$inp/$1
-  if [ ! -f "$f" ]; then
-    echo "missing inputs/$1" >&2
-    exit 1
-  fi
-}
-need MLNX_OFED_LINUX-4.9-7.1.0.0-debian10.0-x86_64.tgz
-need mft-4.15.1-9-x86_64-deb.tgz
+# --- output helpers ---------------------------------------------------------
 
-fw=()
-for f in "$inp"/firmware-nic-*.deb; do
-  if [ -f "$f" ]; then
-    fw+=("/r/inputs/$(basename "$f")")
-  fi
+# Colors only on a terminal, and never when NO_COLOR is set.
+color=0
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+    color=1
+fi
+
+if [ "$color" = 1 ]; then
+    bold=$'\e[1m'
+    red=$'\e[31m'
+    cyan=$'\e[36m'
+    reset=$'\e[0m'
+else
+    bold=
+    red=
+    cyan=
+    reset=
+fi
+
+say() {
+    echo
+    echo "${bold}${cyan}==>${reset}${bold} $*${reset}"
+}
+
+die() {
+    echo "${bold}${red}error:${reset} $*" >&2
+    exit 1
+}
+
+# --- check inputs -----------------------------------------------------------
+
+require_input() {
+    if [ ! -f "$inputs/$1" ]; then
+        die "missing inputs/$1"
+    fi
+}
+
+require_input "$OFED_TGZ"
+require_input "$MFT_TGZ"
+
+# Optional vendor firmware packages, as paths inside the container.
+firmware=()
+for f in "$inputs"/firmware-nic-*.deb; do
+    if [ -f "$f" ]; then
+        firmware+=("/r/inputs/$(basename "$f")")
+    fi
 done
 
-docker build -q -t ofed49-bookworm "$here/build" >/dev/null
+# --- build ------------------------------------------------------------------
+
+say "build image $IMAGE ($PLATFORM)"
+docker build --quiet --platform "$PLATFORM" --tag "$IMAGE" "$here/build" >/dev/null
+
 rm -rf "$out"
-docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$here":/r -w /r ofed49-bookworm \
-  /r/build/inner-build.sh \
-    /r/inputs/MLNX_OFED_LINUX-4.9-7.1.0.0-debian10.0-x86_64.tgz \
-    /r/inputs/mft-4.15.1-9-x86_64-deb.tgz \
-    /r/out "${fw[@]}"
+
+# ${firmware[@]+...}: an empty array is "unbound" under set -u in macOS's bash 3.2
+docker run --rm \
+    --platform "$PLATFORM" \
+    --user "$(id -u):$(id -g)" \
+    --env HOME=/tmp \
+    --env COLOR="$color" \
+    --volume "$here":/r \
+    --workdir /r \
+    "$IMAGE" \
+    /r/build/inner-build.sh \
+        "/r/inputs/$OFED_TGZ" \
+        "/r/inputs/$MFT_TGZ" \
+        /r/out \
+        ${firmware[@]+"${firmware[@]}"}
