@@ -81,7 +81,7 @@ The logs of each run are in `work/tests/runs/<date>-<driver>/`.
 | T06 failover | bond0 continues to operate when one port goes down. |
 | T07 VXLAN | A VXLAN overlay operates on bond0. |
 | T08 lifecycle | The network operates after a module reload, an openibd restart and a reboot. |
-| T09 RDMA | The RoCE device mlx4_0 has 2 active ports. |
+| T09 RDMA | The RoCE device of the card has 1 port when eno1 and eno1d1 are in bond0, and 2 ports when they are not. rdma-core can change the name mlx4_0, for example to roceo1. |
 | T10 SR-IOV | The virtual functions operate with the node module options. |
 | T11 module params | The driver accepts all the node module options. |
 

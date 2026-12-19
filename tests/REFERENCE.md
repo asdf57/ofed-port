@@ -24,7 +24,7 @@ The image has:
 
 - The user `lab`. The SSH key is `work/tests/id_ed25519`.
 - One kernel: 6.1.0-59-amd64 (package 6.1.195-1), on hold. The script removes the cloud kernel.
-- The build tools, ifupdown, ethtool, rdma-core and the RDMA tools.
+- The build tools, ifupdown, ethtool, rdma-core, ibverbs-providers (libmlx4) and the RDMA tools.
 - A serial console and a persistent journal.
 - No automatic updates.
 
@@ -37,6 +37,7 @@ The cloud image uses netplan. The node uses ifupdown. Thus the script changes th
 
 ## Network layout
 
+- The card is on its own PCIe root port. An SMBIOS onboard-device record gives the names eno1 and eno1d1.
 - The two card ports connect to one QEMU hub.
 - A peer interface also connects to this hub. The tests move it into the namespace `peer` with the address 192.168.77.1/24.
 - Thus traffic from bond0 to 192.168.77.1 goes through the emulated card.

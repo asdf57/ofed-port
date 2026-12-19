@@ -1,15 +1,119 @@
 #!/bin/bash
 #
-# T09-rdma: mlx4_ib registers mlx4_0 with two RoCE ports.
+# T09-rdma: mlx4_ib registers an RDMA device on the PF, in bonded and unbonded mode.
 #
-# The ports are ACTIVE and linked to eno1/eno1d1, and the GID table has entries. The RoCE datapath
-# check is a TODO unless RDMA_DATAPATH=1 (the emulator does not have to model it).
+# The kernel names the device mlx4_0; rdma-core can rename it (roceo1 for an onboard device), so the
+# case finds it through /sys/class/net/eno1/device/infiniband. With eno1 and eno1d1 in bond0, mlx4
+# uses its HA mode (RoCE LAG): one RDMA port. With bond0 down: two RDMA ports, on eno1 and eno1d1.
+# The RoCE datapath check is a TODO unless RDMA_DATAPATH=1 (the emulator does not have to model it).
 #
 # Run by tests/run.sh (it sets VM_SSH_PORT, QMP_SOCK, RUN_DIR, CASE_DIR, DRIVER and NO_CARD).
 # shellcheck source=../lib/common.sh
 source "$(dirname "$0")/../lib/common.sh"
 # shellcheck source=../lib/checks.sh
 source "$LIB_DIR/checks.sh"
+
+# rdma_device: current name of the RDMA device on the PF (empty if none).
+rdma_device() {
+    g "ls /sys/class/net/eno1/device/infiniband 2>/dev/null" | head -1
+}
+
+# wait_for_port_count COUNT: wait until the RDMA device of the PF has COUNT ports.
+wait_for_port_count() {
+    wait_guest 30 COUNT="$1" <<'EOF'
+device=$(ib_device_of eno1)
+[ -n "$device" ] && [ "$(ls "/sys/class/infiniband/$device/ports" | wc -l)" = "$COUNT" ]
+EOF
+}
+
+# check_rdma_device LABEL PORTS: verbs, rdma and ibstat views of the device with PORTS ports.
+# With 1 port (bonded) the port's netdev is eno1; with 2 ports they are eno1 and eno1d1.
+check_rdma_device() {
+    local label=$1
+    local ports=$2
+    local device
+    device=$(rdma_device)
+    if [ -z "$device" ]; then
+        tap_fail "$label: an RDMA device exists on the PF" "$(g 'ls /sys/class/infiniband')"
+        return 1
+    fi
+    tap_ok "$label: RDMA device $device exists on the PF"
+
+    gcheck "$label: ibv_devices lists $device with a node GUID that is not zero" IBDEV="$device" <<'EOF'
+ibv_devices | tee /tmp/out
+guid=$(awk -v device="$IBDEV" '$1 == device { print $2 }' /tmp/out)
+if [ -z "$guid" ] || [ "$guid" = 0000000000000000 ]; then
+    fail "node GUID '$guid'"
+fi
+EOF
+
+    gcheck "$label: ibv_devinfo: phys_port_cnt $ports, all ports PORT_ACTIVE, link_layer Ethernet" \
+        IBDEV="$device" PORTS="$ports" <<'EOF'
+expect_command ibv_devinfo -d "$IBDEV" -v >/tmp/devinfo
+grep -E 'hca_id|fw_ver|phys_port_cnt|port:|state:|link_layer|transport' /tmp/devinfo
+expect_grep "phys_port_cnt:[[:space:]]+$PORTS\$" /tmp/devinfo
+expect_eq "$(grep -cE 'state:[[:space:]]+PORT_ACTIVE' /tmp/devinfo)" "$PORTS" "ACTIVE ports"
+expect_eq "$(grep -cE 'link_layer:[[:space:]]+Ethernet' /tmp/devinfo)" "$PORTS" "Ethernet ports"
+EOF
+
+    gcheck "$label: ibv_devinfo fw_ver is the same as ethtool -i firmware-version" IBDEV="$device" <<'EOF'
+ib_version=$(ibv_devinfo -d "$IBDEV" | awk '/fw_ver:/ { print $2 }')
+ethtool_version=$(ethtool -i eno1 | sed -n 's/^firmware-version: //p')
+if [ -z "$ib_version" ]; then
+    fail "no fw_ver"
+fi
+expect_eq "$ib_version" "$ethtool_version" "fw_ver"
+EOF
+
+    gcheck "$label: rdma link show: $ports port(s), ACTIVE, LINK_UP, on eno1/eno1d1" \
+        IBDEV="$device" PORTS="$ports" <<'EOF'
+rdma link show | tee /tmp/out
+expect_grep "^link $IBDEV/1 state ACTIVE physical_state LINK_UP netdev eno1( |\$)" /tmp/out
+if [ "$PORTS" = 2 ]; then
+    expect_grep "^link $IBDEV/2 state ACTIVE physical_state LINK_UP netdev eno1d1( |\$)" /tmp/out
+fi
+expect_eq "$(grep -c "^link $IBDEV/" /tmp/out)" "$PORTS" "rdma links"
+EOF
+
+    gcheck "$label: ibstat shows $ports port(s) Active with link layer Ethernet" \
+        IBDEV="$device" PORTS="$ports" <<'EOF'
+ibstat "$IBDEV" | tee /tmp/out
+expect_eq "$(grep -c 'State: Active' /tmp/out)" "$PORTS" "Active ports"
+expect_eq "$(grep -c 'Link layer: Ethernet' /tmp/out)" "$PORTS" "Ethernet ports"
+EOF
+
+    gcheck "$label: GID 0 of every port is not zero and of RoCE type" IBDEV="$device" <<'EOF'
+for port in /sys/class/infiniband/"$IBDEV"/ports/*; do
+    gid=$(cat "$port/gids/0")
+    gid_type=$(cat "$port/gid_attrs/types/0" 2>/dev/null)
+    echo "$port gid 0: $gid, type $gid_type, netdev $(cat "$port/gid_attrs/ndevs/0" 2>/dev/null)"
+    if [ "$gid" = 0000:0000:0000:0000:0000:0000:0000:0000 ]; then
+        fail "GID 0 is zero"
+    fi
+    case $gid_type in
+        *[Rr]o[Cc][Ee]*) ;;
+        *) fail "GID 0 type is '$gid_type'" ;;
+    esac
+done
+EOF
+}
+
+# check_bond_gid: the GID table has the bond0 IPv4 address (::ffff:192.168.77.10).
+check_bond_gid() {
+    gcheck "bonded: a GID entry has the bond0 IPv4 address (::ffff:192.168.77.10)" IBDEV="$(rdma_device)" <<'EOF'
+wanted=0000:0000:0000:0000:0000:ffff:c0a8:4d0a
+for gid_file in /sys/class/infiniband/"$IBDEV"/ports/*/gids/*; do
+    if [ "$(cat "$gid_file" 2>/dev/null)" = "$wanted" ]; then
+        echo "$gid_file: $wanted"
+        exit 0
+    fi
+done
+for index in $(seq 0 7); do
+    echo "port 1 gid $index: $(cat "/sys/class/infiniband/$IBDEV/ports/1/gids/$index")"
+done
+fail "no GID $wanted"
+EOF
+}
 
 if [ "$NO_CARD" = 1 ]; then
     skip_all "no card"
@@ -21,108 +125,55 @@ fi
 gcheck "mlx4_ib is loaded (the test did not load it)" <<'EOF'
 expect_command module_loaded mlx4_ib
 EOF
+tap_diag "kernel name mlx4_0, current name $(rdma_device) (rdma-core persistent naming)"
 
-if ! gcheck "/sys/class/infiniband/mlx4_0 exists" <<'EOF'; then
-ls /sys/class/infiniband
-expect_exists /sys/class/infiniband/mlx4_0
-EOF
-    bail "no mlx4_0"
-fi
+# State 1: eno1 and eno1d1 are both in bond0. mlx4 puts the device in HA mode (RoCE LAG): the RDMA
+# device has one port, which follows the active slave.
+check_rdma_device "bonded" 1
+check_bond_gid
 
-gcheck "ibv_devices lists mlx4_0 with a node GUID that is not zero" <<'EOF'
-ibv_devices | tee /tmp/out
-guid=$(awk '$1 == "mlx4_0" { print $2 }' /tmp/out)
-if [ -z "$guid" ] || [ "$guid" = 0000000000000000 ]; then
-    fail "node GUID '$guid'"
-fi
+# State 2: bond0 down, both ports up on their own: two RDMA ports.
+gcheck "unbonded: ifdown bond0, set eno1 and eno1d1 up" <<'EOF'
+expect_command ifdown bond0
+expect_command ip link set eno1 up
+expect_command ip link set eno1d1 up
 EOF
+wait_for_port_count 2
+wait_guest 30 <<'EOF'
+[ "$(sysfs_net eno1 carrier)" = 1 ] && [ "$(sysfs_net eno1d1 carrier)" = 1 ]
+EOF
+check_rdma_device "unbonded" 2
 
-gcheck "ibv_devinfo -d mlx4_0: phys_port_cnt 2, both ports PORT_ACTIVE, link_layer Ethernet" <<'EOF'
-expect_command ibv_devinfo -d mlx4_0 -v >/tmp/devinfo
-grep -E 'hca_id|fw_ver|phys_port_cnt|port:|state:|link_layer|transport' /tmp/devinfo
-expect_grep 'phys_port_cnt:[[:space:]]+2' /tmp/devinfo
-expect_eq "$(grep -cE '^[[:space:]]+port:[[:space:]]+[12]' /tmp/devinfo)" 2 "number of ports"
-expect_eq "$(grep -cE 'state:[[:space:]]+PORT_ACTIVE' /tmp/devinfo)" 2 "ACTIVE ports"
-expect_eq "$(grep -cE 'link_layer:[[:space:]]+Ethernet' /tmp/devinfo)" 2 "Ethernet ports"
+# Back to state 1.
+gcheck "bonded again: ifup bond0" <<'EOF'
+expect_command ifup bond0
 EOF
-
-gcheck "ibv_devinfo fw_ver is the same as ethtool -i firmware-version" <<'EOF'
-ib_version=$(ibv_devinfo -d mlx4_0 | awk '/fw_ver:/ { print $2 }')
-ethtool_version=$(ethtool -i eno1 | sed -n 's/^firmware-version: //p')
-if [ -z "$ib_version" ]; then
-    fail "no fw_ver"
-fi
-expect_eq "$ib_version" "$ethtool_version" "fw_ver"
-EOF
-
-gcheck "rdma link show: mlx4_0/1 -> eno1 and mlx4_0/2 -> eno1d1, ACTIVE, LINK_UP" <<'EOF'
-rdma link show | tee /tmp/out
-expect_grep '^link mlx4_0/1 state ACTIVE physical_state LINK_UP netdev eno1( |$)' /tmp/out
-expect_grep '^link mlx4_0/2 state ACTIVE physical_state LINK_UP netdev eno1d1( |$)' /tmp/out
-EOF
-
-gcheck "rdma dev show lists mlx4_0" <<'EOF'
-rdma dev show | tee /tmp/out
-expect_grep 'mlx4_0' /tmp/out
-EOF
-
-gcheck "GID table: port 1 has a default GID that is not zero, of RoCE type" <<'EOF'
-port=/sys/class/infiniband/mlx4_0/ports/1
-gid=$(cat "$port/gids/0")
-gid_type=$(cat "$port/gid_attrs/types/0" 2>/dev/null)
-echo "gid 0: $gid, type $gid_type, netdev $(cat "$port/gid_attrs/ndevs/0" 2>/dev/null)"
-if [ "$gid" = 0000:0000:0000:0000:0000:0000:0000:0000 ]; then
-    fail "GID 0 is zero"
-fi
-case $gid_type in
-    *[Rr]o[Cc][Ee]*) ;;
-    *) fail "GID 0 type is '$gid_type'" ;;
-esac
-EOF
-
-gcheck "a GID table has the bond0 IPv4 address (::ffff:192.168.77.10)" <<'EOF'
-wanted=0000:0000:0000:0000:0000:ffff:c0a8:4d0a
-for port in 1 2; do
-    for index in $(seq 0 15); do
-        gid=$(cat "/sys/class/infiniband/mlx4_0/ports/$port/gids/$index" 2>/dev/null)
-        if [ "$gid" = "$wanted" ]; then
-            echo "port $port index $index: $gid"
-            exit 0
-        fi
-    done
-done
-for index in $(seq 0 7); do
-    echo "port 1 gid $index: $(cat "/sys/class/infiniband/mlx4_0/ports/1/gids/$index")"
-done
-fail "no GID $wanted"
-EOF
-
-gcheck "ibstat shows both ports Active with link layer Ethernet" <<'EOF'
-ibstat mlx4_0 | tee /tmp/out
-expect_eq "$(grep -c 'State: Active' /tmp/out)" 2 "Active ports"
-expect_eq "$(grep -c 'Link layer: Ethernet' /tmp/out)" 2 "Ethernet ports"
-EOF
+wait_for_port_count 1
+wait_for_slaves_up 15
+check_rdma_device "bonded again" 1
+check_bond_gid
 
 # RoCE datapath: QP state changes and RC send/receive through the card loopback.
 if [ "${RDMA_DATAPATH:-0}" != 1 ]; then
     TAP_TODO="the emulator does not have to model the RoCE datapath (RDMA_DATAPATH=1 makes this a failure)"
 fi
-gcheck "ibv_rc_pingpong over the RoCE GID (server and client on mlx4_0 port 1)" <<'EOF'
+gcheck "ibv_rc_pingpong over the bond0 RoCE GID (server and client on port 1)" IBDEV="$(rdma_device)" <<'EOF'
 wanted=0000:0000:0000:0000:0000:ffff:c0a8:4d0a
 gid_index=0
 for index in $(seq 0 15); do
-    if [ "$(cat "/sys/class/infiniband/mlx4_0/ports/1/gids/$index")" = "$wanted" ]; then
+    if [ "$(cat "/sys/class/infiniband/$IBDEV/ports/1/gids/$index")" = "$wanted" ]; then
         gid_index=$index
         break
     fi
 done
-timeout 20 ibv_rc_pingpong -d mlx4_0 -i 1 -g "$gid_index" -n 100 >/tmp/server 2>&1 &
+timeout 20 ibv_rc_pingpong -d "$IBDEV" -i 1 -g "$gid_index" -n 100 >/tmp/server 2>&1 &
 sleep 1
-timeout 15 ibv_rc_pingpong -d mlx4_0 -i 1 -g "$gid_index" -n 100 127.0.0.1 >/tmp/client 2>&1
+timeout 15 ibv_rc_pingpong -d "$IBDEV" -i 1 -g "$gid_index" -n 100 127.0.0.1 >/tmp/client 2>&1
 status=$?
 wait
 cat /tmp/server /tmp/client
 expect_eq "$status" 0 "ibv_rc_pingpong client exit status"
 EOF
 TAP_TODO=""
+check_node_network "after the RDMA checks"
 tap_done

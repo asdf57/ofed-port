@@ -54,20 +54,30 @@ if ! [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]]; then
 fi
 EOF
 
-gcheck "MSI-X is in use (async and completion vectors in /proc/interrupts)" BDF="$bdf" <<'EOF'
-grep mlx4 /proc/interrupts
-expect_grep 'mlx4-async' /proc/interrupts
-expect_grep 'mlx4-comp' /proc/interrupts
+# The async EQ vector is named mlx4-async@pci:BDF. The completion EQ vectors are named mlx4-N@BDF
+# by the in-tree driver; OFED renames them after their user (eno1-N, mlx4_0-N). So the case finds
+# the completion vectors as the MSI-X vectors of the PF (msi_irqs in sysfs) other than the async one.
+gcheck "MSI-X is in use (one async vector and completion vectors on the PF)" BDF="$bdf" <<'EOF'
 lspci -vv -s "$BDF" >/tmp/lspci
 expect_grep 'MSI-X: Enable\+' /tmp/lspci
+vectors=$(ls "/sys/bus/pci/devices/$BDF/msi_irqs")
+for irq in $vectors; do
+    grep -E "^ *$irq:" /proc/interrupts
+done
+expect_grep "mlx4-async@pci:$BDF" /proc/interrupts
+expect_ge "$(echo "$vectors" | wc -w)" 3 "MSI-X vectors on the PF"
 EOF
 
 if ! ensure_peer >/dev/null 2>&1; then
     tap_diag "ensure_peer failed"
 fi
-gcheck "completion interrupts occur with traffic" <<'EOF'
+gcheck "completion interrupts occur with traffic" BDF="$bdf" <<'EOF'
+# completion_interrupts: interrupts of all PF MSI-X vectors except the async one.
 completion_interrupts() {
-    grep mlx4-comp /proc/interrupts | awk '
+    local irq
+    for irq in $(ls "/sys/bus/pci/devices/$BDF/msi_irqs"); do
+        grep -E "^ *$irq:" /proc/interrupts
+    done | grep -v "mlx4-async@" | awk '
         { for (field = 2; field <= NF; field++) if ($field ~ /^[0-9]+$/) total += $field }
         END { print total + 0 }'
 }

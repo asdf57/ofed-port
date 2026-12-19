@@ -8,6 +8,7 @@
 #   VM_DISK        qcow2 image to boot (below $REPO_DIR in container mode)
 #   VM_TOPO        mgmt          only the management NIC (image build)
 #                  card          mgmt + hub {p0, p1, peer0} + -device mlx4-cx3pro (the card under test)
+#                                behind its own PCIe root port, at function 0 of bus 1
 #                  nocard        mgmt + hub {p0, p1, peer0} + two virtio-net NICs named eno1/eno1d1
 #                  nocard-broken mgmt + hub {peer0} only: no eno1/eno1d1 (the missing-netdev symptom)
 #   VM_EXTRA       array of more QEMU arguments (for example a seed ISO drive)
@@ -75,6 +76,15 @@ pick_port() {
     die "no free port after $attempt attempts"
 }
 
+# write_onboard_smbios FILE: an SMBIOS type 41 (onboard device) record for the card: Ethernet,
+# instance 1, segment 0, bus 1, device/function 00.0. The firmware gives the first root port the
+# secondary bus 1, so udev names the ports eno1 and eno1d1 (acpi-index does not work behind a root
+# port). Same record as write_onboard_smbios in tests/mlx4emu/run-vm.sh; that script runs its main
+# when sourced, so the function is repeated here.
+write_onboard_smbios() {
+    printf '\x29\x0b\x00\x29\x01\x85\x01\x00\x00\x01\x00onboard-nic\x00\x00' >"$1"
+}
+
 # topology_args TOPOLOGY: print the QEMU network arguments of a topology, one per line.
 topology_args() {
     local topology=$1
@@ -92,8 +102,13 @@ topology_args() {
             printf '%s\n' "${hub_peer[@]}"
             ;;
         card)
+            # mlx4_core maps VFs to ports by slot * 8 + function: SR-IOV needs the PF at
+            # function 0 of its own bus, as on real hardware.
+            write_onboard_smbios "$RUN_DIR/onboard-nic.smbios"
             printf '%s\n' "${hub_ports[@]}" "${hub_peer[@]}"
-            printf '%s\n' -device "mlx4-cx3pro,netdev=p0,netdev1=p1,acpi-index=1${MLX4EMU_PROPS:-}"
+            printf '%s\n' -device "pcie-root-port,id=cx3port,chassis=1,slot=1"
+            printf '%s\n' -device "mlx4-cx3pro,bus=cx3port,netdev=p0,netdev1=p1${MLX4EMU_PROPS:-}"
+            printf '%s\n' -smbios "file=$(to_vm_path "$RUN_DIR/onboard-nic.smbios")"
             ;;
         nocard)
             # acpi-index=1 gives eno1 through the same udev path as the card. The second port

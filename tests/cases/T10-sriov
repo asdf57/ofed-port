@@ -11,9 +11,23 @@ source "$(dirname "$0")/../lib/common.sh"
 # shellcheck source=../lib/checks.sh
 source "$LIB_DIR/checks.sh"
 
+# allow_expected_sriov_lines: kernel lines that SR-IOV with the node options causes on purpose.
+#   - VF BAR assignment messages at SR-IOV enable time; the VFs work.
+#   - port_type_array=2,2 gives dual-port VFs; with eno1 and eno1d1 in bond0, mlx4 tries the HA
+#     (RoCE LAG) mode and refuses it: "HA mode unsupported for dual ported VFs", then
+#     "bond for multifunction failed" and "Fail to bond device". Ethernet bonding is not affected.
+allow_expected_sriov_lines() {
+    {
+        echo 'VF BAR [0-9]+.*failed to assign'
+        echo 'mlx4_core [0-9a-f:.]+: bond for multifunction failed'
+        echo 'mlx4_en: eno1(d1)?: Fail to bond device'
+    } >>"$CASE_DIR/dmesg-allow.txt"
+}
+
 if [ "$NO_CARD" = 1 ]; then
     skip_all "no card"
 fi
+allow_expected_sriov_lines
 bdf=$(card_bdf)
 if ! g "sudo lspci -vvv -s $bdf" | grep -q 'Single Root I/O Virtualization'; then
     TAP_TODO="the device has no SR-IOV capability (lspci -vvv)"

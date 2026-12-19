@@ -56,7 +56,7 @@ install_tools() {
     local packages=(
         gcc make dkms
         ifenslave ifupdown iproute2 ethtool
-        rdma-core ibverbs-utils infiniband-diags
+        rdma-core ibverbs-utils ibverbs-providers infiniband-diags
         pciutils tcpdump kmod rsync lsof python3 perl udev ca-certificates iputils-ping psmisc file
     )
     apt-get install -y --no-install-recommends "${packages[@]}"

@@ -74,9 +74,10 @@ expect_command() {
 
 # ---------------------------------------------------------------- interfaces and bonding
 
-# netdev_driver IFACE: name of the kernel driver behind IFACE.
+# netdev_driver IFACE: the netdev driver of IFACE ("driver:" of ethtool -i). The PCI driver in
+# /sys/class/net/IFACE/device/driver is mlx4_core for mlx4_en ports, also on real hardware.
 netdev_driver() {
-    basename "$(readlink -f "/sys/class/net/$1/device/driver")"
+    ethtool -i "$1" | sed -n 's/^driver: //p'
 }
 
 # sysfs_net IFACE ATTRIBUTE: value of /sys/class/net/IFACE/ATTRIBUTE (empty if missing).
@@ -192,7 +193,8 @@ peer_device() {
 # The mlx4 modules, in removal order.
 MLX4_MODULES=(mlx4_ib mlx4_en mlx4_core)
 # The IB core stack (in-tree and OFED), in removal order; removed after MLX4_MODULES.
-IB_STACK_MODULES=(ib_ipoib ib_iser ib_isert ib_srp ib_ucm rdma_ucm ib_umad ib_uverbs rdma_cm ib_cm iw_cm ib_core mlx_compat)
+# rpcrdma (NFS over RDMA, loaded at boot by rdma-core) holds rdma_cm.
+IB_STACK_MODULES=(rpcrdma svcrdma xprtrdma ib_ipoib ib_iser ib_isert ib_srp ib_ucm rdma_ucm ib_umad ib_uverbs rdma_cm ib_cm iw_cm ib_core mlx_compat)
 
 # module_loaded MODULE
 module_loaded() {
@@ -230,6 +232,12 @@ remove_mlx4_modules() {
 # remove_ib_stack: remove the IB core modules (after remove_mlx4_modules).
 remove_ib_stack() {
     remove_modules "${IB_STACK_MODULES[@]}"
+}
+
+# ib_device_of IFACE: name of the RDMA device on the PCI function of IFACE (empty if none).
+# rdma-core may rename mlx4_0 (for example to roceo1 for an onboard device).
+ib_device_of() {
+    ls "/sys/class/net/$1/device/infiniband" 2>/dev/null | head -1
 }
 
 # netdevs_present: eno1 and eno1d1 both exist.

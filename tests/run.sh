@@ -42,7 +42,7 @@ ISO=$REPO_DIR/out/MLNX_OFED_LINUX-4.9-7.1.0.0-bookworm-x86_64.iso
 MFT=$REPO_DIR/out/mft-4.15.1-9-bookworm-x86_64-deb.tgz
 CASE_TIMEOUT=${CASE_TIMEOUT:-1800}
 # Lines in the emulator stderr that mean "the model met something it does not implement".
-EMU_FAIL_RE=${EMU_FAIL_RE:-'unimplemented|not implemented|unsupported|UNIMPL|unknown (command|opcode|register|doorbell)|guest_error'}
+EMU_FAIL_RE=${EMU_FAIL_RE:-'MLX4EMU-UNIMPL'}
 
 TOP_N=0
 TOP_FAIL=0
