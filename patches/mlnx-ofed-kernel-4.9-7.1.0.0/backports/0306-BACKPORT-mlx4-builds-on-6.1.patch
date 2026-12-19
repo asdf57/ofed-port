@@ -1,0 +1,300 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: asdf57 <53836417+asdf57@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 20:07:15 -0500
+Subject: [PATCH 306/306] BACKPORT: mlx4 builds on 6.1
+
+- PCI_DMA_* and pci_set_{,consistent_}dma_mask() -> DMA_* and
+  dma_set_{,coherent_}mask() (pci-dma-compat removed in 5.18; the generic
+  DMA API exists on every supported kernel)
+- MAC helpers take const pointers; dev->dev_addr is set with
+  eth_hw_addr_set() (const since 5.17)
+- vf/vfstat kobj_types use .default_groups when available
+- fw.c: min_t(int, ...) since bitmap_weight() returns unsigned int (6.1)
+---
+ .../net/ethernet/mellanox/mlx4/en_netdev.c    | 33 +++++++++++++++----
+ drivers/net/ethernet/mellanox/mlx4/en_rx.c    |  4 +--
+ drivers/net/ethernet/mellanox/mlx4/en_tx.c    | 14 ++++----
+ drivers/net/ethernet/mellanox/mlx4/fw.c       |  3 +-
+ drivers/net/ethernet/mellanox/mlx4/main.c     |  8 ++---
+ drivers/net/ethernet/mellanox/mlx4/mcg.c      |  2 +-
+ include/linux/mlx4/device.h                   |  2 +-
+ include/linux/mlx4/driver.h                   |  2 +-
+ 8 files changed, 44 insertions(+), 24 deletions(-)
+
+diff --git a/drivers/net/ethernet/mellanox/mlx4/en_netdev.c b/drivers/net/ethernet/mellanox/mlx4/en_netdev.c
+index 7cee907..864c606 100644
+--- a/drivers/net/ethernet/mellanox/mlx4/en_netdev.c
++++ b/drivers/net/ethernet/mellanox/mlx4/en_netdev.c
+@@ -72,10 +72,10 @@ MODULE_PARM_DESC(udev_dev_port_dev_id, "Work with dev_id or dev_port when"
+ 		 "\t\t2: Work with both of dev_id and dev_port (if dev_port is supported by the kernel).");
+ 
+ static int mlx4_en_uc_steer_add(struct mlx4_en_priv *priv,
+-				unsigned char *mac, int *qpn,
++				const unsigned char *mac, int *qpn,
+ 				u64 *reg_id, u16 vlan);
+ static void mlx4_en_uc_steer_release(struct mlx4_en_priv *priv,
+-				     unsigned char *mac, int qpn, u64 reg_id);
++				     const unsigned char *mac, int qpn, u64 reg_id);
+ 
+ int mlx4_en_setup_tc(struct net_device *dev, u8 up)
+ {
+@@ -901,7 +901,7 @@ static void mlx4_en_u64_to_mac(unsigned char dst_mac[ETH_ALEN + 2], u64 src_mac)
+ 	memset(&dst_mac[ETH_ALEN], 0, 2);
+ }
+ 
+-static int mlx4_en_tunnel_steer_add(struct mlx4_en_priv *priv, unsigned char *addr,
++static int mlx4_en_tunnel_steer_add(struct mlx4_en_priv *priv, const unsigned char *addr,
+ 				    int qpn, u64 *reg_id)
+ {
+ 	int err;
+@@ -921,7 +921,7 @@ static int mlx4_en_tunnel_steer_add(struct mlx4_en_priv *priv, unsigned char *ad
+ }
+ 
+ static int mlx4_en_uc_steer_add(struct mlx4_en_priv *priv,
+-				unsigned char *mac, int *qpn,
++				const unsigned char *mac, int *qpn,
+ 				u64 *reg_id, u16 vlan)
+ {
+ 	struct mlx4_en_dev *mdev = priv->mdev;
+@@ -983,7 +983,7 @@ static int mlx4_en_uc_steer_add(struct mlx4_en_priv *priv,
+ }
+ 
+ static void mlx4_en_uc_steer_release(struct mlx4_en_priv *priv,
+-				     unsigned char *mac, int qpn, u64 reg_id)
++				     const unsigned char *mac, int qpn, u64 reg_id)
+ {
+ 	struct mlx4_en_dev *mdev = priv->mdev;
+ 	struct mlx4_dev *dev = mdev->dev;
+@@ -1174,7 +1174,7 @@ static int mlx4_en_set_mac(struct net_device *dev, void *addr)
+ 	if (err)
+ 		goto out;
+ 
+-	memcpy(dev->dev_addr, saddr->sa_data, ETH_ALEN);
++	eth_hw_addr_set(dev, (const u8 *)saddr->sa_data);
+ 	mlx4_en_update_user_mac(priv, new_mac);
+ out:
+ 	mutex_unlock(&mdev->state_lock);
+@@ -2616,6 +2616,9 @@ static struct attribute *vfstat_attrs[] = {
+ 	&en_stats_attr_tx_compressed.attr,
+ 	NULL
+ };
++#ifdef HAVE_KOBJ_TYPE_DEFAULT_GROUPS
++ATTRIBUTE_GROUPS(vfstat);
++#endif
+ 
+ static ssize_t en_stats_show(struct kobject *kobj, struct attribute *attr,
+ 			     char *buf)
+@@ -2640,7 +2643,11 @@ static struct sysfs_ops en_port_stats_sysfs_ops = {
+ 
+ static struct kobj_type en_port_stats = {
+ 	.sysfs_ops  = &en_port_stats_sysfs_ops,
++#ifdef HAVE_KOBJ_TYPE_DEFAULT_GROUPS
++	.default_groups = vfstat_groups,
++#else
+ 	.default_attrs = vfstat_attrs,
++#endif
+ };
+ 
+ static ssize_t mlx4_en_show_vf_link_state(struct en_port *en_p,
+@@ -2883,10 +2890,17 @@ static struct attribute *vf_attrs[] = {
+ #endif
+ 	NULL
+ };
++#ifdef HAVE_KOBJ_TYPE_DEFAULT_GROUPS
++ATTRIBUTE_GROUPS(vf);
++#endif
+ 
+ static struct kobj_type en_port_type = {
+ 	.sysfs_ops  = &en_port_vf_ops,
++#ifdef HAVE_KOBJ_TYPE_DEFAULT_GROUPS
++	.default_groups = vf_groups,
++#else
+ 	.default_attrs = vf_attrs,
++#endif
+ };
+ 
+ #ifdef CONFIG_SYSFS_FDB
+@@ -4817,7 +4831,12 @@ int mlx4_en_init_netdev(struct mlx4_en_dev *mdev, int port,
+ 
+ 	/* Set default MAC */
+ 	dev->addr_len = ETH_ALEN;
+-	mlx4_en_u64_to_mac(dev->dev_addr, mdev->dev->caps.def_mac[priv->port]);
++	{
++		unsigned char def_mac[ETH_ALEN + 2];
++
++		mlx4_en_u64_to_mac(def_mac, mdev->dev->caps.def_mac[priv->port]);
++		eth_hw_addr_set(dev, def_mac);
++	}
+ 	if (!is_valid_ether_addr(dev->dev_addr)) {
+ 		en_err(priv, "Port: %d, invalid mac burned: %pM, quitting\n",
+ 		       priv->port, dev->dev_addr);
+diff --git a/drivers/net/ethernet/mellanox/mlx4/en_rx.c b/drivers/net/ethernet/mellanox/mlx4/en_rx.c
+index deba936..e78f458 100644
+--- a/drivers/net/ethernet/mellanox/mlx4/en_rx.c
++++ b/drivers/net/ethernet/mellanox/mlx4/en_rx.c
+@@ -1333,7 +1333,7 @@ void mlx4_en_calc_rx_buf(struct net_device *dev)
+ 		 * expense of more costly truesize accounting
+ 		 */
+ 		priv->frag_info[0].frag_stride = PAGE_SIZE;
+-		priv->dma_dir = PCI_DMA_BIDIRECTIONAL;
++		priv->dma_dir = DMA_BIDIRECTIONAL;
+ 		priv->rx_headroom = XDP_PACKET_HEADROOM;
+ 		i = 1;
+ 	} else
+@@ -1365,7 +1365,7 @@ void mlx4_en_calc_rx_buf(struct net_device *dev)
+ 			buf_size += frag_size;
+ 			i++;
+ 		}
+-		priv->dma_dir = PCI_DMA_FROMDEVICE;
++		priv->dma_dir = DMA_FROM_DEVICE;
+ 		priv->rx_headroom = 0;
+ 	}
+ 
+diff --git a/drivers/net/ethernet/mellanox/mlx4/en_tx.c b/drivers/net/ethernet/mellanox/mlx4/en_tx.c
+index 63f5aa2..18fe885 100644
+--- a/drivers/net/ethernet/mellanox/mlx4/en_tx.c
++++ b/drivers/net/ethernet/mellanox/mlx4/en_tx.c
+@@ -298,12 +298,12 @@ u32 mlx4_en_free_tx_desc(struct mlx4_en_priv *priv,
+ 			dma_unmap_single(priv->ddev,
+ 					 tx_info->map0_dma,
+ 					 tx_info->map0_byte_count,
+-					 PCI_DMA_TODEVICE);
++					 DMA_TO_DEVICE);
+ 		else
+ 			dma_unmap_page(priv->ddev,
+ 				       tx_info->map0_dma,
+ 				       tx_info->map0_byte_count,
+-				       PCI_DMA_TODEVICE);
++				       DMA_TO_DEVICE);
+ 		/* Optimize the common case when there are no wraparounds */
+ 		if (likely((void *)tx_desc +
+ 			   (tx_info->nr_txbb << LOG_TXBB_SIZE) <= end)) {
+@@ -312,7 +312,7 @@ u32 mlx4_en_free_tx_desc(struct mlx4_en_priv *priv,
+ 				dma_unmap_page(priv->ddev,
+ 					(dma_addr_t)be64_to_cpu(data->addr),
+ 					be32_to_cpu(data->byte_count),
+-					PCI_DMA_TODEVICE);
++					DMA_TO_DEVICE);
+ 			}
+ 		} else {
+ 			if ((void *)data >= end)
+@@ -326,7 +326,7 @@ u32 mlx4_en_free_tx_desc(struct mlx4_en_priv *priv,
+ 				dma_unmap_page(priv->ddev,
+ 					(dma_addr_t)be64_to_cpu(data->addr),
+ 					be32_to_cpu(data->byte_count),
+-					PCI_DMA_TODEVICE);
++					DMA_TO_DEVICE);
+ 			}
+ 		}
+ 	}
+@@ -914,7 +914,7 @@ static bool mlx4_en_build_dma_wqe(struct mlx4_en_priv *priv,
+ 
+ 		dma = dma_map_single(ddev, skb->data +
+ 				     lso_header_size, byte_count,
+-				     PCI_DMA_TODEVICE);
++				     DMA_TO_DEVICE);
+ 		if (dma_mapping_error(ddev, dma))
+ 			goto tx_drop_unmap;
+ 
+@@ -940,7 +940,7 @@ tx_drop_unmap:
+ 		++data;
+ 		dma_unmap_page(ddev, (dma_addr_t)be64_to_cpu(data->addr),
+ 			       be32_to_cpu(data->byte_count),
+-			       PCI_DMA_TODEVICE);
++			       DMA_TO_DEVICE);
+ 	}
+ 
+ 	return false;
+@@ -1341,7 +1341,7 @@ netdev_tx_t mlx4_en_xmit_frame(struct mlx4_en_rx_ring *rx_ring,
+ 	tx_info->nr_bytes = max_t(unsigned int, length, ETH_ZLEN);
+ 
+ 	dma_sync_single_range_for_device(priv->ddev, dma, frame->page_offset,
+-					 length, PCI_DMA_TODEVICE);
++					 length, DMA_TO_DEVICE);
+ 
+ 	data->addr = cpu_to_be64(dma + frame->page_offset);
+ #ifdef dma_wmb
+diff --git a/drivers/net/ethernet/mellanox/mlx4/fw.c b/drivers/net/ethernet/mellanox/mlx4/fw.c
+index 1d35162..69a01e7 100644
+--- a/drivers/net/ethernet/mellanox/mlx4/fw.c
++++ b/drivers/net/ethernet/mellanox/mlx4/fw.c
+@@ -486,7 +486,8 @@ int mlx4_QUERY_FUNC_CAP_wrapper(struct mlx4_dev *dev, int slave,
+ 			 QUERY_FUNC_CAP_FLAG_RESD_LKEY);
+ 		MLX4_PUT(outbox->buf, field, QUERY_FUNC_CAP_FLAGS_OFFSET);
+ 
+-		field = min(
++		/* bitmap_weight() returns unsigned int since 6.1 */
++		field = min_t(int,
+ 			bitmap_weight(actv_ports.ports, dev->caps.num_ports),
+ 			dev->caps.num_ports);
+ 		MLX4_PUT(outbox->buf, field, QUERY_FUNC_CAP_NUM_PORTS_OFFSET);
+diff --git a/drivers/net/ethernet/mellanox/mlx4/main.c b/drivers/net/ethernet/mellanox/mlx4/main.c
+index cb0b942..53b9f7e 100644
+--- a/drivers/net/ethernet/mellanox/mlx4/main.c
++++ b/drivers/net/ethernet/mellanox/mlx4/main.c
+@@ -4660,19 +4660,19 @@ static int __mlx4_init_one(struct pci_dev *pdev, int pci_dev_data,
+ 
+ 	pci_set_master(pdev);
+ 
+-	err = pci_set_dma_mask(pdev, DMA_BIT_MASK(64));
++	err = dma_set_mask(&pdev->dev, DMA_BIT_MASK(64));
+ 	if (err) {
+ 		dev_warn(&pdev->dev, "Warning: couldn't set 64-bit PCI DMA mask\n");
+-		err = pci_set_dma_mask(pdev, DMA_BIT_MASK(32));
++		err = dma_set_mask(&pdev->dev, DMA_BIT_MASK(32));
+ 		if (err) {
+ 			dev_err(&pdev->dev, "Can't set PCI DMA mask, aborting\n");
+ 			goto err_release_regions;
+ 		}
+ 	}
+-	err = pci_set_consistent_dma_mask(pdev, DMA_BIT_MASK(64));
++	err = dma_set_coherent_mask(&pdev->dev, DMA_BIT_MASK(64));
+ 	if (err) {
+ 		dev_warn(&pdev->dev, "Warning: couldn't set 64-bit consistent PCI DMA mask\n");
+-		err = pci_set_consistent_dma_mask(pdev, DMA_BIT_MASK(32));
++		err = dma_set_coherent_mask(&pdev->dev, DMA_BIT_MASK(32));
+ 		if (err) {
+ 			dev_err(&pdev->dev, "Can't set consistent PCI DMA mask, aborting\n");
+ 			goto err_release_regions;
+diff --git a/drivers/net/ethernet/mellanox/mlx4/mcg.c b/drivers/net/ethernet/mellanox/mlx4/mcg.c
+index 07136b9..d92b836 100644
+--- a/drivers/net/ethernet/mellanox/mlx4/mcg.c
++++ b/drivers/net/ethernet/mellanox/mlx4/mcg.c
+@@ -1065,7 +1065,7 @@ int mlx4_flow_detach(struct mlx4_dev *dev, u64 reg_id)
+ }
+ EXPORT_SYMBOL_GPL(mlx4_flow_detach);
+ 
+-int mlx4_tunnel_steer_add(struct mlx4_dev *dev, unsigned char *addr,
++int mlx4_tunnel_steer_add(struct mlx4_dev *dev, const unsigned char *addr,
+ 			  int port, int qpn, u16 prio, u64 *reg_id)
+ {
+ 	int err;
+diff --git a/include/linux/mlx4/device.h b/include/linux/mlx4/device.h
+index 0a496b7..dbfd466 100644
+--- a/include/linux/mlx4/device.h
++++ b/include/linux/mlx4/device.h
+@@ -1681,7 +1681,7 @@ int mlx4_map_sw_to_hw_steering_id(struct mlx4_dev *dev,
+ 				  enum mlx4_net_trans_rule_id id);
+ int mlx4_hw_rule_sz(struct mlx4_dev *dev, enum mlx4_net_trans_rule_id id);
+ 
+-int mlx4_tunnel_steer_add(struct mlx4_dev *dev, unsigned char *addr,
++int mlx4_tunnel_steer_add(struct mlx4_dev *dev, const unsigned char *addr,
+ 			  int port, int qpn, u16 prio, u64 *reg_id);
+ 
+ void mlx4_sync_pkey_table(struct mlx4_dev *dev, int slave, int port,
+diff --git a/include/linux/mlx4/driver.h b/include/linux/mlx4/driver.h
+index 6d3e901..e7ed682 100644
+--- a/include/linux/mlx4/driver.h
++++ b/include/linux/mlx4/driver.h
+@@ -152,7 +152,7 @@ void *mlx4_get_protocol_dev(struct mlx4_dev *dev, enum mlx4_protocol proto, int
+ struct devlink_port *mlx4_get_devlink_port(struct mlx4_dev *dev, int port);
+ #endif
+ 
+-static inline u64 mlx4_mac_to_u64(u8 *addr)
++static inline u64 mlx4_mac_to_u64(const u8 *addr)
+ {
+ 	u64 mac = 0;
+ 	int i;
+-- 
+2.56.1
+

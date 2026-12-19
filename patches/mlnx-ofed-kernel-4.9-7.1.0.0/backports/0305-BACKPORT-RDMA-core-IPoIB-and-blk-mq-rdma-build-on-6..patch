@@ -1,0 +1,196 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: asdf57 <53836417+asdf57@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 20:07:15 -0500
+Subject: [PATCH 305/306] BACKPORT: RDMA core, IPoIB and blk-mq-rdma build on
+ 6.1
+
+- cm.c, mad.c, sysfs.c: kobj_type .default_groups via ATTRIBUTE_GROUPS()
+  when HAVE_KOBJ_TYPE_DEFAULT_GROUPS (default_attrs removed in 5.18)
+- rw.c: use pci_p2pdma_map_sg() only when it exists (removed in 6.0)
+- ipoib: write dev->dev_addr through dev_addr_mod() (const since 5.17)
+- block/blk-mq-rdma.c: blk_mq_map_queues() returns void now
+---
+ block/blk-mq-rdma.c                            |  4 +++-
+ drivers/infiniband/core/cm.c                   |  7 +++++++
+ drivers/infiniband/core/mad.c                  |  7 +++++++
+ drivers/infiniband/core/rw.c                   |  2 +-
+ drivers/infiniband/core/sysfs.c                |  7 +++++++
+ drivers/infiniband/ulp/ipoib/ipoib_cm.c        |  6 +++++-
+ drivers/infiniband/ulp/ipoib/ipoib_main.c      | 12 +++++++++---
+ .../ulp/ipoib/rss_tss/ipoib_main_rss.c         | 18 ++++++++++++++----
+ 8 files changed, 53 insertions(+), 10 deletions(-)
+
+diff --git a/block/blk-mq-rdma.c b/block/blk-mq-rdma.c
+index 7546463..3d1f6d4 100644
+--- a/block/blk-mq-rdma.c
++++ b/block/blk-mq-rdma.c
+@@ -62,7 +62,9 @@ int blk_mq_rdma_map_queues(struct blk_mq_tag_set *set,
+ 	return 0;
+ 
+ fallback:
+-	return blk_mq_map_queues(&set->map[0]);
++	/* blk_mq_map_queues() returns void since 5.x; it never failed before. */
++	blk_mq_map_queues(&set->map[0]);
++	return 0;
+ }
+ #endif
+ EXPORT_SYMBOL_GPL(blk_mq_rdma_map_queues);
+diff --git a/drivers/infiniband/core/cm.c b/drivers/infiniband/core/cm.c
+index 0b38ba1..93b01b3 100644
+--- a/drivers/infiniband/core/cm.c
++++ b/drivers/infiniband/core/cm.c
+@@ -212,6 +212,9 @@ static struct attribute *cm_counter_default_attrs[] = {
+ 	&cm_apr_counter_attr.attr,
+ 	NULL
+ };
++#ifdef HAVE_KOBJ_TYPE_DEFAULT_GROUPS
++ATTRIBUTE_GROUPS(cm_counter_default);
++#endif
+ 
+ struct cm_port {
+ 	struct cm_device *cm_dev;
+@@ -4345,7 +4348,11 @@ static struct sysfs_ops cm_counter_ops = {
+ 
+ static struct kobj_type cm_counter_obj_type = {
+ 	.sysfs_ops = &cm_counter_ops,
++#ifdef HAVE_KOBJ_TYPE_DEFAULT_GROUPS
++	.default_groups = cm_counter_default_groups
++#else
+ 	.default_attrs = cm_counter_default_attrs
++#endif
+ };
+ 
+ #ifdef HAVE_CLASS_DEVNODE_UMODE_T
+diff --git a/drivers/infiniband/core/mad.c b/drivers/infiniband/core/mad.c
+index 2273c90..335c8da 100644
+--- a/drivers/infiniband/core/mad.c
++++ b/drivers/infiniband/core/mad.c
+@@ -4253,10 +4253,17 @@ static struct attribute *sa_cc_default_attrs[] = {
+ 	&sa_cc_attr_drops.attr,
+ 	NULL
+ };
++#ifdef HAVE_KOBJ_TYPE_DEFAULT_GROUPS
++ATTRIBUTE_GROUPS(sa_cc_default);
++#endif
+ 
+ static struct kobj_type sa_cc_type = {
+ 	.sysfs_ops = &sa_cc_sysfs_ops,
++#ifdef HAVE_KOBJ_TYPE_DEFAULT_GROUPS
++	.default_groups = sa_cc_default_groups
++#else
+ 	.default_attrs = sa_cc_default_attrs
++#endif
+ };
+ 
+ static void cleanup_sa_cc_sysfs_ports(struct sa_cc_data *cc_obj)
+diff --git a/drivers/infiniband/core/rw.c b/drivers/infiniband/core/rw.c
+index 248a433..66b29e9 100644
+--- a/drivers/infiniband/core/rw.c
++++ b/drivers/infiniband/core/rw.c
+@@ -291,7 +291,7 @@ int rdma_rw_ctx_init(struct rdma_rw_ctx *ctx, struct ib_qp *qp, u8 port_num,
+ {
+ 	struct ib_device *dev = qp->pd->device;
+ 	int ret;
+-#ifdef HAVE_PCI_P2PDMA_H
++#if defined(HAVE_PCI_P2PDMA_H) && defined(HAVE_PCI_P2PDMA_MAP_SG)
+ 	if (is_pci_p2pdma_page(sg_page(sg)))
+ 		ret = pci_p2pdma_map_sg(dev->dma_device, sg, sg_cnt, dir);
+ 	else
+diff --git a/drivers/infiniband/core/sysfs.c b/drivers/infiniband/core/sysfs.c
+index 4489a3f..fb5a6bb 100644
+--- a/drivers/infiniband/core/sysfs.c
++++ b/drivers/infiniband/core/sysfs.c
+@@ -441,6 +441,9 @@ static struct attribute *port_default_attrs[] = {
+ 	&port_attr_link_layer.attr,
+ 	NULL
+ };
++#ifdef HAVE_KOBJ_TYPE_DEFAULT_GROUPS
++ATTRIBUTE_GROUPS(port_default);
++#endif
+ 
+ static size_t print_ndev(const struct ib_gid_attr *gid_attr, char *buf)
+ {
+@@ -812,7 +815,11 @@ static void ib_port_gid_attr_release(struct kobject *kobj)
+ static struct kobj_type port_type = {
+ 	.release       = ib_port_release,
+ 	.sysfs_ops     = &port_sysfs_ops,
++#ifdef HAVE_KOBJ_TYPE_DEFAULT_GROUPS
++	.default_groups = port_default_groups
++#else
+ 	.default_attrs = port_default_attrs
++#endif
+ };
+ 
+ static struct kobj_type gid_attr_type = {
+diff --git a/drivers/infiniband/ulp/ipoib/ipoib_cm.c b/drivers/infiniband/ulp/ipoib/ipoib_cm.c
+index 1954c84..7c5ee6c 100644
+--- a/drivers/infiniband/ulp/ipoib/ipoib_cm.c
++++ b/drivers/infiniband/ulp/ipoib/ipoib_cm.c
+@@ -1727,7 +1727,11 @@ int ipoib_cm_dev_init(struct net_device *dev)
+ 		}
+ 	}
+ 
+-	priv->dev->dev_addr[0] = IPOIB_FLAGS_RC;
++	{
++		u8 flags = IPOIB_FLAGS_RC;
++
++		dev_addr_mod(priv->dev, 0, &flags, 1);
++	}
+ 	return 0;
+ }
+ 
+diff --git a/drivers/infiniband/ulp/ipoib/ipoib_main.c b/drivers/infiniband/ulp/ipoib/ipoib_main.c
+index 2b791dc..e928d22 100644
+--- a/drivers/infiniband/ulp/ipoib/ipoib_main.c
++++ b/drivers/infiniband/ulp/ipoib/ipoib_main.c
+@@ -2042,9 +2042,15 @@ static int ipoib_dev_init_default(struct net_device *dev)
+ 	}
+ 
+ 	/* after qp created set dev address */
+-	priv->dev->dev_addr[1] = (priv->qp->qp_num >> 16) & 0xff;
+-	priv->dev->dev_addr[2] = (priv->qp->qp_num >>  8) & 0xff;
+-	priv->dev->dev_addr[3] = (priv->qp->qp_num) & 0xff;
++	{
++		u8 qpn[3] = {
++			(priv->qp->qp_num >> 16) & 0xff,
++			(priv->qp->qp_num >>  8) & 0xff,
++			(priv->qp->qp_num) & 0xff,
++		};
++
++		dev_addr_mod(priv->dev, 1, qpn, sizeof(qpn));
++	}
+ 
+ 	return 0;
+ 
+diff --git a/drivers/infiniband/ulp/ipoib/rss_tss/ipoib_main_rss.c b/drivers/infiniband/ulp/ipoib/rss_tss/ipoib_main_rss.c
+index c20b52a..18b0981 100644
+--- a/drivers/infiniband/ulp/ipoib/rss_tss/ipoib_main_rss.c
++++ b/drivers/infiniband/ulp/ipoib/rss_tss/ipoib_main_rss.c
+@@ -399,10 +399,20 @@ int ipoib_dev_init_default_rss(struct net_device *dev)
+ 	* TSS frames, it doesn't implies that it will use TSS since for
+ 	* transmission the peer should advertise TSS as well
+ 	*/
+-	priv->dev->dev_addr[0] |= IPOIB_FLAGS_TSS;
+-	priv->dev->dev_addr[1] = (priv->qp->qp_num >> 16) & 0xff;
+-	priv->dev->dev_addr[2] = (priv->qp->qp_num >>  8) & 0xff;
+-	priv->dev->dev_addr[3] = (priv->qp->qp_num) & 0xff;
++	{
++		u8 flags = priv->dev->dev_addr[0] | IPOIB_FLAGS_TSS;
++
++		dev_addr_mod(priv->dev, 0, &flags, 1);
++	}
++	{
++		u8 qpn[3] = {
++			(priv->qp->qp_num >> 16) & 0xff,
++			(priv->qp->qp_num >>  8) & 0xff,
++			(priv->qp->qp_num) & 0xff,
++		};
++
++		dev_addr_mod(priv->dev, 1, qpn, sizeof(qpn));
++	}
+ 
+ 	return 0;
+ 
+-- 
+2.56.1
+

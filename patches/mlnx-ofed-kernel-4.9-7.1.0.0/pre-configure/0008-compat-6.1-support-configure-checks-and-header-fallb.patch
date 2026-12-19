@@ -1,0 +1,256 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: asdf57 <53836417+asdf57@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 20:07:24 -0500
+Subject: [PATCH] compat: 6.1 support (configure checks and header fallbacks)
+
+New configure checks:
+- HAVE_PDE_DATA_LOWERCASE (5.17 renamed PDE_DATA to pde_data)
+- HAVE_KOBJ_TYPE_DEFAULT_GROUPS (5.18 removed kobj_type.default_attrs)
+- HAVE_ETH_HW_ADDR_SET, HAVE_DEV_ADDR_MOD (5.17 made dev->dev_addr const)
+- HAVE_PCI_P2PDMA_MAP_SG (removed in 6.0)
+- HAVE_MM_STRUCT_CORE_STATE (left mm_struct in 5.16)
+The blk_rq_is_passthrough check also includes blk-mq.h, where it lives
+since 5.16; otherwise compat blkdev.h redefines it.
+
+Header fallbacks:
+- sched/mm.h: mmget_still_valid() is true when mm_struct has no core_state
+- uaccess.h: uaccess_kernel() is false without KERNEL_DS (set_fs gone, 5.18)
+- compat-3.10.h: prandom_u32() -> get_random_u32() when missing (6.1)
+- netdevice.h: dev_addr_mod(); etherdevice.h: eth_hw_addr_set()
+- proc_fs.h (new): PDE_DATA() -> pde_data()
+---
+ compat/config/rdma.m4       | 94 +++++++++++++++++++++++++++++++++++++
+ include/linux/compat-3.10.h |  4 ++
+ include/linux/etherdevice.h |  7 +++
+ include/linux/netdevice.h   | 10 ++++
+ include/linux/proc_fs.h     | 14 ++++++
+ include/linux/sched/mm.h    |  7 +++
+ include/linux/uaccess.h     |  5 ++
+ 7 files changed, 141 insertions(+)
+ create mode 100644 include/linux/proc_fs.h
+
+diff --git a/compat/config/rdma.m4 b/compat/config/rdma.m4
+index 814fe9a..965ae31 100644
+--- a/compat/config/rdma.m4
++++ b/compat/config/rdma.m4
+@@ -7474,6 +7474,99 @@ AC_DEFUN([LINUX_CONFIG_COMPAT],
+ 		AC_MSG_RESULT(no)
+ 	])
+ 
++	AC_MSG_CHECKING([if proc_fs.h has pde_data])
++	MLNX_BG_LB_LINUX_TRY_COMPILE([
++		#include <linux/proc_fs.h>
++	],[
++		pde_data(NULL);
++
++		return 0;
++	],[
++		AC_MSG_RESULT(yes)
++		MLNX_AC_DEFINE(HAVE_PDE_DATA_LOWERCASE, 1,
++			  [pde_data is defined (5.17+)])
++	],[
++		AC_MSG_RESULT(no)
++	])
++
++	AC_MSG_CHECKING([if struct kobj_type has default_groups])
++	MLNX_BG_LB_LINUX_TRY_COMPILE([
++		#include <linux/kobject.h>
++	],[
++		struct kobj_type t = { .default_groups = NULL };
++		(void)t;
++
++		return 0;
++	],[
++		AC_MSG_RESULT(yes)
++		MLNX_AC_DEFINE(HAVE_KOBJ_TYPE_DEFAULT_GROUPS, 1,
++			  [struct kobj_type has default_groups])
++	],[
++		AC_MSG_RESULT(no)
++	])
++
++	AC_MSG_CHECKING([if etherdevice.h has eth_hw_addr_set])
++	MLNX_BG_LB_LINUX_TRY_COMPILE([
++		#include <linux/etherdevice.h>
++	],[
++		eth_hw_addr_set(NULL, NULL);
++
++		return 0;
++	],[
++		AC_MSG_RESULT(yes)
++		MLNX_AC_DEFINE(HAVE_ETH_HW_ADDR_SET, 1,
++			  [eth_hw_addr_set is defined])
++	],[
++		AC_MSG_RESULT(no)
++	])
++
++	AC_MSG_CHECKING([if netdevice.h has dev_addr_mod])
++	MLNX_BG_LB_LINUX_TRY_COMPILE([
++		#include <linux/netdevice.h>
++	],[
++		dev_addr_mod(NULL, 0, NULL, 0);
++
++		return 0;
++	],[
++		AC_MSG_RESULT(yes)
++		MLNX_AC_DEFINE(HAVE_DEV_ADDR_MOD, 1,
++			  [dev_addr_mod is defined])
++	],[
++		AC_MSG_RESULT(no)
++	])
++
++	AC_MSG_CHECKING([if pci-p2pdma.h has pci_p2pdma_map_sg])
++	MLNX_BG_LB_LINUX_TRY_COMPILE([
++		#include <linux/pci-p2pdma.h>
++	],[
++		pci_p2pdma_map_sg(NULL, NULL, 0, 0);
++
++		return 0;
++	],[
++		AC_MSG_RESULT(yes)
++		MLNX_AC_DEFINE(HAVE_PCI_P2PDMA_MAP_SG, 1,
++			  [pci_p2pdma_map_sg is defined])
++	],[
++		AC_MSG_RESULT(no)
++	])
++
++	AC_MSG_CHECKING([if struct mm_struct has core_state])
++	MLNX_BG_LB_LINUX_TRY_COMPILE([
++		#include <linux/mm_types.h>
++	],[
++		struct mm_struct m;
++		m.core_state = NULL;
++		(void)m;
++
++		return 0;
++	],[
++		AC_MSG_RESULT(yes)
++		MLNX_AC_DEFINE(HAVE_MM_STRUCT_CORE_STATE, 1,
++			  [struct mm_struct has core_state (before 5.16)])
++	],[
++		AC_MSG_RESULT(no)
++	])
++
+ 	AC_MSG_CHECKING([if route.h struct rtable has member rt_gw_family])
+ 	MLNX_BG_LB_LINUX_TRY_COMPILE([
+ 		#include <net/route.h>
+@@ -9801,6 +9894,7 @@ AC_DEFUN([LINUX_CONFIG_COMPAT],
+ 	AC_MSG_CHECKING([if linux/blkdev.h has blk_rq_is_passthrough])
+ 	MLNX_BG_LB_LINUX_TRY_COMPILE([
+ 		#include <linux/blkdev.h>
++		#include <linux/blk-mq.h>
+ 	],[
+ 		blk_rq_is_passthrough(NULL);
+ 		return 0;
+diff --git a/include/linux/compat-3.10.h b/include/linux/compat-3.10.h
+index 7e95e13..c693342 100644
+--- a/include/linux/compat-3.10.h
++++ b/include/linux/compat-3.10.h
+@@ -48,6 +48,10 @@
+ #define NETIF_F_ALL_CSUM NETIF_F_CSUM_MASK
+ #endif
+ 
++#ifndef HAVE_PRANDOM_U32
++/* 6.1 removed prandom_u32(); get_random_u32() exists since 4.11. */
++#define prandom_u32() get_random_u32()
++#endif
+ #define random32() prandom_u32()
+ 
+ #endif /* (LINUX_VERSION_CODE < KERNEL_VERSION(3,10,0)) */
+diff --git a/include/linux/etherdevice.h b/include/linux/etherdevice.h
+index 08cb337..18d2fc4 100644
+--- a/include/linux/etherdevice.h
++++ b/include/linux/etherdevice.h
+@@ -5,6 +5,13 @@
+ 
+ #include_next <linux/etherdevice.h>
+ 
++#ifndef HAVE_ETH_HW_ADDR_SET
++static inline void eth_hw_addr_set(struct net_device *dev, const u8 *addr)
++{
++	memcpy(dev->dev_addr, addr, ETH_ALEN);
++}
++#endif
++
+ #ifndef HAVE_ETH_RANDOM_ADDR
+ #undef random_ether_addr
+ static inline void eth_random_addr(u8 *addr)
+diff --git a/include/linux/netdevice.h b/include/linux/netdevice.h
+index af97b56..ad93a38 100644
+--- a/include/linux/netdevice.h
++++ b/include/linux/netdevice.h
+@@ -7,6 +7,16 @@
+ #include_next <linux/netdevice.h>
+ /* 5.13+ netdevice.h no longer pulls in ethtool.h; OFED 4.9 code relies on it. */
+ #include <linux/ethtool.h>
++#include <linux/string.h>
++
++/* 5.17+ dev->dev_addr is const; writers must use these helpers. */
++#ifndef HAVE_DEV_ADDR_MOD
++static inline void dev_addr_mod(struct net_device *dev, unsigned int offset,
++				const void *addr, size_t len)
++{
++	memcpy(&dev->dev_addr[offset], addr, len);
++}
++#endif
+ 
+ /* supports eipoib flags */
+ #ifndef IFF_EIPOIB_VIF
+diff --git a/include/linux/proc_fs.h b/include/linux/proc_fs.h
+new file mode 100644
+index 0000000..6fcda38
+--- /dev/null
++++ b/include/linux/proc_fs.h
+@@ -0,0 +1,14 @@
++#ifndef _COMPAT_LINUX_PROC_FS_H
++#define _COMPAT_LINUX_PROC_FS_H
++
++#include "../../compat/config.h"
++
++#include_next <linux/proc_fs.h>
++
++/* 5.17 renamed PDE_DATA() to pde_data(). */
++#if !defined(HAVE_PDE_DATA) && defined(HAVE_PDE_DATA_LOWERCASE) && !defined(PDE_DATA)
++#define PDE_DATA(inode) pde_data(inode)
++#define HAVE_PDE_DATA 1
++#endif
++
++#endif /* _COMPAT_LINUX_PROC_FS_H */
+diff --git a/include/linux/sched/mm.h b/include/linux/sched/mm.h
+index 4f79a99..70a6591 100644
+--- a/include/linux/sched/mm.h
++++ b/include/linux/sched/mm.h
+@@ -51,7 +51,14 @@ static inline void mmget(struct mm_struct *mm)
+  */
+ static inline bool mmget_still_valid(struct mm_struct *mm)
+ {
++#ifdef HAVE_MM_STRUCT_CORE_STATE
+        return likely(!mm->core_state);
++#else
++       /* 5.16+: core_state left mm_struct; coredump now takes mmap_lock for
++        * writing, so the race this guarded against is gone (upstream dropped
++        * mmget_still_valid() in 5.8 for the same reason). */
++       return true;
++#endif
+ }
+ #endif
+ #endif /* COMPAT_LINUX_SCHED_MM_H */
+diff --git a/include/linux/uaccess.h b/include/linux/uaccess.h
+index 871d6b1..898641e 100644
+--- a/include/linux/uaccess.h
++++ b/include/linux/uaccess.h
+@@ -6,7 +6,12 @@
+ #include_next <linux/uaccess.h>
+ 
+ #ifndef uaccess_kernel
++#ifdef KERNEL_DS
+ #define uaccess_kernel() segment_eq(get_fs(), KERNEL_DS)
++#else
++/* 5.18+: set_fs()/KERNEL_DS are gone, so there is no kernel-ds uaccess. */
++#define uaccess_kernel() (false)
++#endif
+ #endif
+ 
+ #endif /* COMPAT_UACCESS_H */
+-- 
+2.56.1
+
