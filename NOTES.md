@@ -178,3 +178,9 @@ A 4.9-3.1.5.0 on Focal 5.4 | B 4.9-7.1.0.0 on Focal 5.4 | C B + our patches on F
      devlink_params_publish, removed upstream. Module params still work.
   4. irq_to_desc not exported: NAPI uses the packet-count re-arm fallback instead of the IRQ affinity check.
 - Userspace: Focal default is MLNX_LIBS (libibverbs/libmlx4 41mlnx1) unless --upstream-libs; ours is rdma-core.
+
+Field check (reference system, 2026-12-19): VXLAN devices over bond0 (mlx4_en slaves), but
+ethtool -k on the slaves shows tx-udp_tnl-segmentation "off [fixed]". mlx4_en adds GSO_UDP_TUNNEL to
+hw_features only when tunnel_offload_mode == VXLAN (en_netdev.c init_netdev), so Focal never had VXLAN
+offload on these cards (steering falls back to B0, or the firmware lacks the VXLAN offload flag).
+Gap 1 therefore changes nothing vs Focal. log_num_mgm_entry_size=-10 is the driver default.
