@@ -1,0 +1,107 @@
+#!/bin/bash
+#
+# T03-netdevs: mlx4_en registers eno1 and eno1d1 on the card.
+#
+# Checks: driver mlx4_en, dev_port 0/1, valid MACs from the card, and the loaded modules are the
+# expected build (in-tree or OFED DKMS, compared by srcversion).
+#
+# Run by tests/run.sh (it sets VM_SSH_PORT, QMP_SOCK, RUN_DIR, CASE_DIR, DRIVER and NO_CARD).
+# shellcheck source=../lib/common.sh
+source "$(dirname "$0")/../lib/common.sh"
+# shellcheck source=../lib/checks.sh
+source "$LIB_DIR/checks.sh"
+
+if [ "$NO_CARD" = 1 ]; then
+    skip_all "no card"
+fi
+bdf=$(card_bdf)
+
+if ! gcheck "eno1 and eno1d1 exist (udev acpi-index names)" <<'EOF'; then
+ip -br link
+expect_command netdevs_present
+EOF
+    bail "eno1/eno1d1 are missing (the missing-netdev failure)" \
+        "$(g 'sudo dmesg' | grep -iE 'mlx4|netdev|register' | tail -30)"
+fi
+
+gcheck "ethtool -i: driver mlx4_en and bus-info $bdf on both ports" BDF="$bdf" <<'EOF'
+for iface in eno1 eno1d1; do
+    ethtool -i "$iface" | tee /tmp/ethtool-i
+    expect_grep '^driver: mlx4_en$' /tmp/ethtool-i
+    expect_grep "^bus-info: $BDF\$" /tmp/ethtool-i
+done
+EOF
+
+gcheck "the PF has exactly two netdevs" BDF="$bdf" <<'EOF'
+ls "/sys/bus/pci/devices/$BDF/net"
+expect_eq "$(ls "/sys/bus/pci/devices/$BDF/net" | wc -l)" 2 "number of netdevs"
+EOF
+
+gcheck "dev_port: eno1 = 0, eno1d1 = 1" <<'EOF'
+expect_eq "$(sysfs_net eno1 dev_port)" 0 "dev_port of eno1"
+expect_eq "$(sysfs_net eno1d1 dev_port)" 1 "dev_port of eno1d1"
+EOF
+
+gcheck "permanent MACs: different, unicast, globally administered, not zero" <<'EOF'
+permanent_mac() {
+    ethtool -P "$1" | awk '{ print $3 }'
+}
+mac1=$(permanent_mac eno1)
+mac2=$(permanent_mac eno1d1)
+echo "eno1 $mac1, eno1d1 $mac2"
+if [ "$mac1" = "$mac2" ]; then
+    fail "the two ports have the same MAC"
+fi
+for mac in "$mac1" "$mac2"; do
+    if [ "$mac" = 00:00:00:00:00:00 ]; then
+        fail "zero MAC"
+    fi
+    first_octet=$((16#${mac%%:*}))
+    expect_eq "$((first_octet & 3))" 0 "multicast and local bits of $mac"
+done
+EOF
+
+gcheck "bond0 has the permanent MAC of eno1 (the first slave)" <<'EOF'
+expect_eq "$(sysfs_net bond0 address)" "$(ethtool -P eno1 | awk '{ print $3 }')" "bond0 MAC"
+EOF
+
+gcheck "MTU 1500 and carrier on both ports" <<'EOF'
+for iface in eno1 eno1d1; do
+    expect_eq "$(sysfs_net "$iface" mtu)" 1500 "MTU of $iface"
+    expect_eq "$(sysfs_net "$iface" carrier)" 1 "carrier of $iface"
+done
+EOF
+
+if [ "$DRIVER" = ofed ]; then
+    module_dir=/lib/modules/$KVER/updates/dkms
+else
+    module_dir=/lib/modules/$KVER/kernel/drivers
+fi
+gcheck "loaded mlx4_core, mlx4_en, mlx4_ib come from $module_dir (srcversion of loaded module = file)" \
+    MODULE_DIR="$module_dir" <<'EOF'
+for module in mlx4_core mlx4_en mlx4_ib; do
+    file=$(modinfo -n "$module")
+    echo "$module: $file"
+    case $file in
+        "$MODULE_DIR"/*) ;;
+        *) fail "$module is not under $MODULE_DIR" ;;
+    esac
+    loaded=$(cat "/sys/module/$module/srcversion" 2>/dev/null)
+    on_disk=$(modinfo -F srcversion "$file")
+    expect_eq "$loaded" "$on_disk" "srcversion of the loaded $module"
+done
+EOF
+
+gcheck "the driver version agrees with --driver $DRIVER" <<'EOF'
+version=$(cat /sys/module/mlx4_core/version 2>/dev/null)
+echo "mlx4_core version: $version"
+expected_prefix=4.0
+if [ "$DRIVER" = ofed ]; then
+    expected_prefix=4.9
+fi
+case $version in
+    "$expected_prefix"*) ;;
+    *) fail "version $version does not start with $expected_prefix" ;;
+esac
+EOF
+tap_done

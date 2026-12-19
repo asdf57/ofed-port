@@ -1,0 +1,3 @@
+# shellcheck settings for the test suite: follow the sourced libraries.
+external-sources=true
+source-path=SCRIPTDIR

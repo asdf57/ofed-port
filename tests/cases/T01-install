@@ -1,0 +1,95 @@
+#!/bin/bash
+#
+# T01-install: the OFED install procedure succeeded (only for --driver ofed).
+#
+# run.sh did the install procedure in the cached overlay: MFT install.sh, loop-mount of the ISO,
+# mlnxofedinstall --force. This boot is the first boot after the install.
+#
+# Run by tests/run.sh (it sets VM_SSH_PORT, QMP_SOCK, RUN_DIR, CASE_DIR, DRIVER and NO_CARD).
+# shellcheck source=../lib/common.sh
+source "$(dirname "$0")/../lib/common.sh"
+# shellcheck source=../lib/checks.sh
+source "$LIB_DIR/checks.sh"
+
+if [ "$DRIVER" != ofed ]; then
+    skip_all "only for --driver ofed"
+fi
+
+gcheck "MFT install.sh exited 0" <<'EOF'
+status=$(cat /var/log/mlx4test/mft-install.rc)
+if [ "$status" != 0 ]; then
+    tail -30 /var/log/mlx4test/mft-install.log
+    fail "install.sh exit status $status"
+fi
+EOF
+
+gcheck "mlnxofedinstall --force exited 0" <<'EOF'
+status=$(cat /var/log/mlx4test/ofed-install.rc)
+if [ "$status" != 0 ]; then
+    tail -40 /var/log/mlx4test/ofed-install.log
+    fail "mlnxofedinstall exit status $status"
+fi
+EOF
+
+gcheck "the installer reported success" <<'EOF'
+tail -15 /var/log/mlx4test/ofed-install.log
+expect_grep '[Ii]nstallation (passed|finished) successfully' /var/log/mlx4test/ofed-install.log
+EOF
+
+gcheck "ofed_info -s is MLNX_OFED_LINUX-4.9-7.1.0.0" <<'EOF'
+ofed_info -s | tee /tmp/ofed-info
+expect_grep '^MLNX_OFED_LINUX-4\.9-7\.1\.0\.0' /tmp/ofed-info
+EOF
+
+gcheck "dkms: mlnx-ofed-kernel is installed for $KVER, and every DKMS module is installed" <<'EOF'
+# Only the status lines ("name/version, kernel, arch: state"); dkms also prints deprecation notes.
+dkms status 2>/dev/null | grep -E '^[^ ]+/[^,]+, ' | tee /tmp/dkms-status
+expect_grep "^mlnx-ofed-kernel/4\.9, $KVER, x86_64: installed" /tmp/dkms-status
+expect_no_grep ': (built|added|broken)' /tmp/dkms-status
+EOF
+
+gcheck "mlx_compat, ib_core, mlx4_core, mlx4_en, mlx4_ib resolve to updates/dkms with vermagic $KVER" <<'EOF'
+for module in mlx_compat ib_core mlx4_core mlx4_en mlx4_ib; do
+    file=$(modinfo -n "$module")
+    echo "$module: $file"
+    case $file in
+        "/lib/modules/$KVER/updates/dkms/"*) ;;
+        *) fail "$module is not in /lib/modules/$KVER/updates/dkms" ;;
+    esac
+    vermagic=$(modinfo -F vermagic "$module" | cut -d' ' -f1)
+    expect_eq "$vermagic" "$KVER" "vermagic of $module"
+done
+EOF
+
+gcheck "kernel-mft modules are built for $KVER" <<'EOF'
+expect_command modinfo -n mst_pci
+expect_command modinfo -n mst_pciconf
+EOF
+
+# The missing-netdev bug compiled without errors: mismatched ethtool callback prototypes are only
+# warnings in C. This warning class is a failure for the mlx4 and compat sources.
+gcheck "the mlnx-ofed-kernel build log has no incompatible-pointer-types or implicit-declaration warnings in mlx4 or compat" <<'EOF'
+build_log=$(ls -t /var/lib/dkms/mlnx-ofed-kernel/*/"$KVER"/*/log/make.log 2>/dev/null | head -1)
+if [ -z "$build_log" ]; then
+    ls -R /var/lib/dkms/mlnx-ofed-kernel | head -40
+    fail "dkms kept no make.log"
+fi
+echo "build log: $build_log"
+expect_no_grep '(mlx4|compat)/[^:]+:[0-9]+:[0-9]+: (warning|error): .*(incompatible-pointer-types|implicit-function-declaration|int-conversion|incompatible pointer type)' "$build_log"
+EOF
+
+warning_summary=$(
+    guest_run 2>&1 <<'EOF'
+build_log=$(ls -t /var/lib/dkms/mlnx-ofed-kernel/*/"$KVER"/*/log/make.log 2>/dev/null | head -1)
+echo "build log: $build_log ($(wc -l <"$build_log") lines)"
+echo "warnings in mlx4/: $(grep -cE '/mlx4/[^:]+:[0-9]+:[0-9]+: warning:' "$build_log"), all warnings: $(grep -c ': warning:' "$build_log")"
+grep -oE '\[-W[a-z0-9=-]+\]' "$build_log" | sort | uniq -c | sort -rn | head -8
+EOF
+)
+tap_diag "$warning_summary"
+
+gcheck "the openibd service exists and is enabled" <<'EOF'
+expect_exists /etc/init.d/openibd
+expect_command systemctl is-enabled openibd
+EOF
+tap_done

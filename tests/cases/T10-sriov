@@ -1,0 +1,80 @@
+#!/bin/bash
+#
+# T10-sriov: SR-IOV with the node's mlx4_core.conf.
+#
+# num_vfs=4 and probe_vf=4: 4 VFs exist, the PF host probes them, they have netdevs, and the PF is
+# still correct. The case is a TODO when the device has no SR-IOV capability (lspci -vvv).
+#
+# Run by tests/run.sh (it sets VM_SSH_PORT, QMP_SOCK, RUN_DIR, CASE_DIR, DRIVER and NO_CARD).
+# shellcheck source=../lib/common.sh
+source "$(dirname "$0")/../lib/common.sh"
+# shellcheck source=../lib/checks.sh
+source "$LIB_DIR/checks.sh"
+
+if [ "$NO_CARD" = 1 ]; then
+    skip_all "no card"
+fi
+bdf=$(card_bdf)
+if ! g "sudo lspci -vvv -s $bdf" | grep -q 'Single Root I/O Virtualization'; then
+    TAP_TODO="the device has no SR-IOV capability (lspci -vvv)"
+fi
+
+gcheck "install the node mlx4_core.conf ($DRIVER variant)" CONF="$(node_conf)" <<'EOF'
+write_modprobe_conf "$CONF"
+EOF
+
+gcheck "reload the mlx4 stack with the node options" <<'EOF'
+reload_mlx4_stack
+EOF
+
+gcheck "sriov_numvfs is 4 on the PF" BDF="$bdf" <<'EOF'
+expect_eq "$(cat "/sys/bus/pci/devices/$BDF/sriov_numvfs")" 4 "sriov_numvfs"
+EOF
+
+gcheck "4 VFs are present (lspci -d 15b3:1004)" <<'EOF'
+lspci -nn -d 15b3:1004
+expect_eq "$(lspci -n -d 15b3:1004 | wc -l)" 4 "number of VFs"
+EOF
+
+gcheck "all 4 VFs are bound to mlx4_core (probe_vf=4)" <<'EOF'
+bound=0
+for vf in $(lspci -D -n -d 15b3:1004 | awk '{ print $1 }'); do
+    driver=$(basename "$(readlink -f "/sys/bus/pci/devices/$vf/driver")")
+    echo "$vf $driver"
+    if [ "$driver" = mlx4_core ]; then
+        bound=$((bound + 1))
+    fi
+done
+expect_eq "$bound" 4 "VFs bound to mlx4_core"
+EOF
+
+gcheck "mlx4_en registered VF netdevs (at least 4)" <<'EOF'
+count=0
+for vf in $(lspci -D -n -d 15b3:1004 | awk '{ print $1 }'); do
+    for netdev_path in "/sys/bus/pci/devices/$vf/net/"*; do
+        if [ -e "$netdev_path" ]; then
+            echo "$vf $(basename "$netdev_path")"
+            count=$((count + 1))
+        fi
+    done
+done
+expect_ge "$count" 4 "VF netdevs"
+EOF
+
+gcheck "the PF still has exactly eno1 and eno1d1" BDF="$bdf" <<'EOF'
+expect_eq "$(ls "/sys/bus/pci/devices/$BDF/net" | paste -sd ' ')" "eno1 eno1d1" "PF netdevs"
+EOF
+
+gcheck "ifup bond0" <<'EOF'
+expect_command ifup bond0
+EOF
+wait_for_slaves_up 15
+check_node_network "with SR-IOV on"
+TAP_TODO=""
+
+gcheck "cleanup: remove mlx4_core.conf, reload, ifup bond0" <<'EOF'
+rm -f /etc/modprobe.d/mlx4_core.conf
+reload_mlx4_stack
+expect_command ifup bond0
+EOF
+tap_done

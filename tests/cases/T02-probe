@@ -1,0 +1,80 @@
+#!/bin/bash
+#
+# T02-probe: mlx4_core probes the card.
+#
+# mlx4_core is bound to the PF, both ports are Ethernet, devlink shows the device and its ports,
+# the firmware version is reported, and the MSI-X event queue interrupts occur.
+#
+# Run by tests/run.sh (it sets VM_SSH_PORT, QMP_SOCK, RUN_DIR, CASE_DIR, DRIVER and NO_CARD).
+# shellcheck source=../lib/common.sh
+source "$(dirname "$0")/../lib/common.sh"
+# shellcheck source=../lib/checks.sh
+source "$LIB_DIR/checks.sh"
+
+if [ "$NO_CARD" = 1 ]; then
+    skip_all "no card"
+fi
+bdf=$(card_bdf)
+if [ -z "$bdf" ]; then
+    bail "PCI device 15b3:1007 is present" "$(g lspci -nn)"
+fi
+tap_ok "PCI device 15b3:1007 is present at $bdf"
+
+gcheck "mlx4_core is bound to $bdf" BDF="$bdf" <<'EOF'
+driver=$(basename "$(readlink -f "/sys/bus/pci/devices/$BDF/driver")")
+expect_eq "$driver" mlx4_core "driver of $BDF"
+EOF
+
+gcheck "both ports are eth (mlx4_port1 and mlx4_port2)" BDF="$bdf" <<'EOF'
+expect_eq "$(cat "/sys/bus/pci/devices/$BDF/mlx4_port1")" eth "mlx4_port1"
+expect_eq "$(cat "/sys/bus/pci/devices/$BDF/mlx4_port2")" eth "mlx4_port2"
+EOF
+
+gcheck "the kernel log has the mlx4_core messages of $bdf" BDF="$bdf" <<'EOF'
+dmesg | grep -E 'mlx4_core|mlx4_en' | tee /tmp/mlx4-dmesg | head -30
+expect_grep "mlx4_core $BDF" /tmp/mlx4-dmesg
+EOF
+
+gcheck "devlink dev show lists pci/$bdf" BDF="$bdf" <<'EOF'
+devlink dev show | tee /tmp/devlink-dev
+expect_grep "^pci/$BDF\$" /tmp/devlink-dev
+EOF
+
+gcheck "devlink port show: two eth ports with the netdevs eno1 and eno1d1" BDF="$bdf" <<'EOF'
+devlink port show | tee /tmp/devlink-port
+expect_grep "^pci/$BDF/1: type eth netdev eno1( |\$)" /tmp/devlink-port
+expect_grep "^pci/$BDF/2: type eth netdev eno1d1( |\$)" /tmp/devlink-port
+EOF
+
+gcheck "the firmware version is reported (ethtool -i)" <<'EOF'
+version=$(ethtool -i eno1 | sed -n 's/^firmware-version: //p')
+echo "firmware-version: $version"
+if ! [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+    fail "no firmware version"
+fi
+EOF
+
+gcheck "MSI-X is in use (async and completion vectors in /proc/interrupts)" BDF="$bdf" <<'EOF'
+grep mlx4 /proc/interrupts
+expect_grep 'mlx4-async' /proc/interrupts
+expect_grep 'mlx4-comp' /proc/interrupts
+lspci -vv -s "$BDF" >/tmp/lspci
+expect_grep 'MSI-X: Enable\+' /tmp/lspci
+EOF
+
+if ! ensure_peer >/dev/null 2>&1; then
+    tap_diag "ensure_peer failed"
+fi
+gcheck "completion interrupts occur with traffic" <<'EOF'
+completion_interrupts() {
+    grep mlx4-comp /proc/interrupts | awk '
+        { for (field = 2; field <= NF; field++) if ($field ~ /^[0-9]+$/) total += $field }
+        END { print total + 0 }'
+}
+before=$(completion_interrupts)
+ping -c 10 -i 0.2 -W 2 "$PEER_IP" >/dev/null
+after=$(completion_interrupts)
+echo "completion interrupts: $before -> $after"
+expect_ge "$((after - before))" 10 "new completion interrupts"
+EOF
+tap_done

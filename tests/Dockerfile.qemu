@@ -1,0 +1,7 @@
+# QEMU build + test-runner image for the mlx4 emulator test suite
+FROM debian:trixie
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    build-essential ninja-build meson pkg-config python3 python3-venv git ca-certificates \
+    libglib2.0-dev libpixman-1-dev libslirp-dev libfdt-dev zlib1g-dev libcap-ng-dev libattr1-dev \
+    flex bison curl xz-utils openssh-client genisoimage qemu-utils iproute2 \
+ && rm -rf /var/lib/apt/lists/*

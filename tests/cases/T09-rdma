@@ -1,0 +1,128 @@
+#!/bin/bash
+#
+# T09-rdma: mlx4_ib registers mlx4_0 with two RoCE ports.
+#
+# The ports are ACTIVE and linked to eno1/eno1d1, and the GID table has entries. The RoCE datapath
+# check is a TODO unless RDMA_DATAPATH=1 (the emulator does not have to model it).
+#
+# Run by tests/run.sh (it sets VM_SSH_PORT, QMP_SOCK, RUN_DIR, CASE_DIR, DRIVER and NO_CARD).
+# shellcheck source=../lib/common.sh
+source "$(dirname "$0")/../lib/common.sh"
+# shellcheck source=../lib/checks.sh
+source "$LIB_DIR/checks.sh"
+
+if [ "$NO_CARD" = 1 ]; then
+    skip_all "no card"
+fi
+if ! ensure_peer >/dev/null 2>&1; then
+    tap_diag "ensure_peer failed"
+fi
+
+gcheck "mlx4_ib is loaded (the test did not load it)" <<'EOF'
+expect_command module_loaded mlx4_ib
+EOF
+
+if ! gcheck "/sys/class/infiniband/mlx4_0 exists" <<'EOF'; then
+ls /sys/class/infiniband
+expect_exists /sys/class/infiniband/mlx4_0
+EOF
+    bail "no mlx4_0"
+fi
+
+gcheck "ibv_devices lists mlx4_0 with a node GUID that is not zero" <<'EOF'
+ibv_devices | tee /tmp/out
+guid=$(awk '$1 == "mlx4_0" { print $2 }' /tmp/out)
+if [ -z "$guid" ] || [ "$guid" = 0000000000000000 ]; then
+    fail "node GUID '$guid'"
+fi
+EOF
+
+gcheck "ibv_devinfo -d mlx4_0: phys_port_cnt 2, both ports PORT_ACTIVE, link_layer Ethernet" <<'EOF'
+expect_command ibv_devinfo -d mlx4_0 -v >/tmp/devinfo
+grep -E 'hca_id|fw_ver|phys_port_cnt|port:|state:|link_layer|transport' /tmp/devinfo
+expect_grep 'phys_port_cnt:[[:space:]]+2' /tmp/devinfo
+expect_eq "$(grep -cE '^[[:space:]]+port:[[:space:]]+[12]' /tmp/devinfo)" 2 "number of ports"
+expect_eq "$(grep -cE 'state:[[:space:]]+PORT_ACTIVE' /tmp/devinfo)" 2 "ACTIVE ports"
+expect_eq "$(grep -cE 'link_layer:[[:space:]]+Ethernet' /tmp/devinfo)" 2 "Ethernet ports"
+EOF
+
+gcheck "ibv_devinfo fw_ver is the same as ethtool -i firmware-version" <<'EOF'
+ib_version=$(ibv_devinfo -d mlx4_0 | awk '/fw_ver:/ { print $2 }')
+ethtool_version=$(ethtool -i eno1 | sed -n 's/^firmware-version: //p')
+if [ -z "$ib_version" ]; then
+    fail "no fw_ver"
+fi
+expect_eq "$ib_version" "$ethtool_version" "fw_ver"
+EOF
+
+gcheck "rdma link show: mlx4_0/1 -> eno1 and mlx4_0/2 -> eno1d1, ACTIVE, LINK_UP" <<'EOF'
+rdma link show | tee /tmp/out
+expect_grep '^link mlx4_0/1 state ACTIVE physical_state LINK_UP netdev eno1( |$)' /tmp/out
+expect_grep '^link mlx4_0/2 state ACTIVE physical_state LINK_UP netdev eno1d1( |$)' /tmp/out
+EOF
+
+gcheck "rdma dev show lists mlx4_0" <<'EOF'
+rdma dev show | tee /tmp/out
+expect_grep 'mlx4_0' /tmp/out
+EOF
+
+gcheck "GID table: port 1 has a default GID that is not zero, of RoCE type" <<'EOF'
+port=/sys/class/infiniband/mlx4_0/ports/1
+gid=$(cat "$port/gids/0")
+gid_type=$(cat "$port/gid_attrs/types/0" 2>/dev/null)
+echo "gid 0: $gid, type $gid_type, netdev $(cat "$port/gid_attrs/ndevs/0" 2>/dev/null)"
+if [ "$gid" = 0000:0000:0000:0000:0000:0000:0000:0000 ]; then
+    fail "GID 0 is zero"
+fi
+case $gid_type in
+    *[Rr]o[Cc][Ee]*) ;;
+    *) fail "GID 0 type is '$gid_type'" ;;
+esac
+EOF
+
+gcheck "a GID table has the bond0 IPv4 address (::ffff:192.168.77.10)" <<'EOF'
+wanted=0000:0000:0000:0000:0000:ffff:c0a8:4d0a
+for port in 1 2; do
+    for index in $(seq 0 15); do
+        gid=$(cat "/sys/class/infiniband/mlx4_0/ports/$port/gids/$index" 2>/dev/null)
+        if [ "$gid" = "$wanted" ]; then
+            echo "port $port index $index: $gid"
+            exit 0
+        fi
+    done
+done
+for index in $(seq 0 7); do
+    echo "port 1 gid $index: $(cat "/sys/class/infiniband/mlx4_0/ports/1/gids/$index")"
+done
+fail "no GID $wanted"
+EOF
+
+gcheck "ibstat shows both ports Active with link layer Ethernet" <<'EOF'
+ibstat mlx4_0 | tee /tmp/out
+expect_eq "$(grep -c 'State: Active' /tmp/out)" 2 "Active ports"
+expect_eq "$(grep -c 'Link layer: Ethernet' /tmp/out)" 2 "Ethernet ports"
+EOF
+
+# RoCE datapath: QP state changes and RC send/receive through the card loopback.
+if [ "${RDMA_DATAPATH:-0}" != 1 ]; then
+    TAP_TODO="the emulator does not have to model the RoCE datapath (RDMA_DATAPATH=1 makes this a failure)"
+fi
+gcheck "ibv_rc_pingpong over the RoCE GID (server and client on mlx4_0 port 1)" <<'EOF'
+wanted=0000:0000:0000:0000:0000:ffff:c0a8:4d0a
+gid_index=0
+for index in $(seq 0 15); do
+    if [ "$(cat "/sys/class/infiniband/mlx4_0/ports/1/gids/$index")" = "$wanted" ]; then
+        gid_index=$index
+        break
+    fi
+done
+timeout 20 ibv_rc_pingpong -d mlx4_0 -i 1 -g "$gid_index" -n 100 >/tmp/server 2>&1 &
+sleep 1
+timeout 15 ibv_rc_pingpong -d mlx4_0 -i 1 -g "$gid_index" -n 100 127.0.0.1 >/tmp/client 2>&1
+status=$?
+wait
+cat /tmp/server /tmp/client
+expect_eq "$status" 0 "ibv_rc_pingpong client exit status"
+EOF
+TAP_TODO=""
+tap_done

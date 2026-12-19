@@ -1,0 +1,132 @@
+#!/bin/bash
+#
+# T06-failover: bond0 fails over when a card port loses its link.
+#
+# QMP set_link changes the link of the port backends (netdev p0 = eno1, p1 = eno1d1). The guest must
+# see the change, bond0 must fail over, and traffic must continue.
+#
+# Run by tests/run.sh (it sets VM_SSH_PORT, QMP_SOCK, RUN_DIR, CASE_DIR, DRIVER and NO_CARD).
+# shellcheck source=../lib/common.sh
+source "$(dirname "$0")/../lib/common.sh"
+# shellcheck source=../lib/checks.sh
+source "$LIB_DIR/checks.sh"
+
+# set_link_both on|off: change both ports.
+# shellcheck disable=SC2317 # called through hcheck
+set_link_both() {
+    set_link p0 "$1"
+    set_link p1 "$1"
+}
+
+# start_background_ping: 10 pings per second for 40 s, output to /tmp/t06-ping.log in the guest.
+start_background_ping() {
+    guest_run >/dev/null <<'EOF'
+pkill -f "ping -i 0.1" || true # no earlier ping is fine
+nohup ping -i 0.1 -w 40 "$PEER_IP" >/tmp/t06-ping.log 2>&1 &
+EOF
+}
+
+mode=$(g "awk '/bond-mode/ { print \$2 }' /etc/network/interfaces.d/bond0")
+if [ "$mode" != active-backup ]; then
+    skip_all "bond-mode $mode (the failover checks are for active-backup)"
+fi
+if ! ensure_peer >/dev/null; then
+    bail "peer namespace set up"
+fi
+if ! gcheck "precondition: both slaves up, eno1 active" <<'EOF'; then
+cat "$BONDING_FILE"
+expect_eq "$(slave_mii eno1)" up "eno1 MII"
+expect_eq "$(slave_mii eno1d1)" up "eno1d1 MII"
+expect_eq "$(active_slave)" eno1 "active slave"
+EOF
+    bail "bond0 is not in its expected state; see T05"
+fi
+start_background_ping
+sleep 2
+
+# Port 1 (eno1, active) goes down: eno1d1 must take over.
+hcheck "QMP set_link p0 off" set_link p0 off
+wait_guest 10 <<'EOF'
+[ "$(sysfs_net eno1 carrier)" = 0 ] && [ "$(active_slave)" = eno1d1 ]
+EOF
+gcheck "eno1 has no carrier and MII down, eno1d1 is active, bond0 keeps carrier" <<'EOF'
+cat "$BONDING_FILE"
+expect_eq "$(sysfs_net eno1 carrier)" 0 "eno1 carrier"
+expect_eq "$(slave_mii eno1)" down "eno1 MII"
+expect_eq "$(active_slave)" eno1d1 "active slave"
+expect_eq "$(sysfs_net bond0 carrier)" 1 "bond0 carrier"
+EOF
+gcheck "ping through bond0 while eno1 is down (eno1d1 sends)" <<'EOF'
+before=$(tx_packets eno1d1)
+expect_command ping -c 5 -W 2 "$PEER_IP"
+after=$(tx_packets eno1d1)
+expect_ge "$((after - before))" 5 "packets sent on eno1d1"
+EOF
+
+# Port 1 comes back: the primary eno1 takes over again.
+hcheck "QMP set_link p0 on" set_link p0 on
+wait_guest 10 <<'EOF'
+[ "$(slave_mii eno1)" = up ] && [ "$(active_slave)" = eno1 ]
+EOF
+gcheck "eno1 has carrier and MII up again, primary eno1 is active, the link failure is counted" <<'EOF'
+cat "$BONDING_FILE"
+expect_eq "$(sysfs_net eno1 carrier)" 1 "eno1 carrier"
+expect_eq "$(slave_mii eno1)" up "eno1 MII"
+expect_eq "$(active_slave)" eno1 "active slave"
+expect_ge "$(link_failure_count eno1)" 1 "link failure count of eno1"
+EOF
+gcheck "ping after eno1 came back" <<'EOF'
+expect_command ping -c 5 -W 2 "$PEER_IP"
+EOF
+
+# The backup port goes down: no failover, traffic continues.
+hcheck "QMP set_link p1 off" set_link p1 off
+wait_guest 10 <<'EOF'
+[ "$(slave_mii eno1d1)" = down ]
+EOF
+gcheck "eno1d1 down: MII down, eno1 stays active, ping continues" <<'EOF'
+expect_eq "$(sysfs_net eno1d1 carrier)" 0 "eno1d1 carrier"
+expect_eq "$(slave_mii eno1d1)" down "eno1d1 MII"
+expect_eq "$(active_slave)" eno1 "active slave"
+expect_command ping -c 3 -W 2 "$PEER_IP"
+EOF
+hcheck "QMP set_link p1 on" set_link p1 on
+wait_guest 10 <<'EOF'
+[ "$(slave_mii eno1d1)" = up ]
+EOF
+gcheck "eno1d1 is up again" <<'EOF'
+expect_eq "$(sysfs_net eno1d1 carrier)" 1 "eno1d1 carrier"
+expect_eq "$(slave_mii eno1d1)" up "eno1d1 MII"
+expect_eq "$(active_slave)" eno1 "active slave"
+EOF
+
+# The continuous ping across the failover and the failback: at most about 1 s of loss.
+wait_guest 45 <<'EOF'
+! pgrep -f "ping -i 0.1" >/dev/null
+EOF
+gcheck "continuous ping (10/s) across failover and failback lost fewer than 15 packets" <<'EOF'
+tail -3 /tmp/t06-ping.log
+summary=$(grep -E '^[0-9]+ packets transmitted' /tmp/t06-ping.log)
+sent=$(echo "$summary" | awk '{ print $1 }')
+received=$(echo "$summary" | awk '{ print $4 }')
+expect_ge "$sent" 100 "packets sent"
+expect_le "$((sent - received))" 14 "lost packets"
+EOF
+
+# Both ports go down: bond0 loses carrier. Both come back: everything recovers.
+hcheck "QMP set_link p0 off and p1 off" set_link_both off
+wait_guest 10 <<'EOF'
+[ "$(sysfs_net bond0 carrier)" = 0 ]
+EOF
+gcheck "both ports down: bond0 has no carrier and ping fails" <<'EOF'
+expect_eq "$(sysfs_net bond0 carrier)" 0 "bond0 carrier"
+if ping -c 2 -W 1 "$PEER_IP"; then
+    fail "ping succeeded without any link"
+fi
+EOF
+hcheck "QMP set_link p0 on and p1 on" set_link_both on
+wait_guest 15 <<'EOF'
+[ "$(active_slave)" = eno1 ] && [ "$(slave_mii eno1d1)" = up ]
+EOF
+check_node_network "after both ports came back"
+tap_done

@@ -1,0 +1,171 @@
+#!/bin/bash
+#
+# T04-ethtool: every ethtool get and set path works on the card ports.
+#
+# Each set is read back and then restored; bond0 must be correct at the end. ethtool -C is the path of
+# the missing-netdev failure: ethtool_check_ops() rejects set_coalesce without supported_coalesce_params.
+#
+# Run by tests/run.sh (it sets VM_SSH_PORT, QMP_SOCK, RUN_DIR, CASE_DIR, DRIVER and NO_CARD).
+# shellcheck source=../lib/common.sh
+source "$(dirname "$0")/../lib/common.sh"
+# shellcheck source=../lib/checks.sh
+source "$LIB_DIR/checks.sh"
+
+if [ "$NO_CARD" = 1 ]; then
+    skip_all "no card"
+fi
+if ! ensure_peer >/dev/null 2>&1; then
+    tap_diag "ensure_peer failed"
+fi
+
+# check_get_paths IFACE: the read-only ethtool commands on one port.
+check_get_paths() {
+    local iface=$1
+    gcheck "$iface: ethtool -i shows mlx4_en" IFACE="$iface" <<'EOF'
+ethtool -i "$IFACE" >/tmp/out
+expect_grep '^driver: mlx4_en$' /tmp/out
+EOF
+    gcheck "$iface: ethtool shows the link and a speed" IFACE="$iface" <<'EOF'
+ethtool "$IFACE" | tee /tmp/out
+expect_grep 'Link detected: yes' /tmp/out
+expect_grep 'Speed: [0-9]+Mb/s' /tmp/out
+EOF
+    gcheck "$iface: ethtool -k shows RX/TX checksum, SG and TSO on" IFACE="$iface" <<'EOF'
+ethtool -k "$IFACE" >/tmp/out
+for feature in rx-checksumming tx-checksumming scatter-gather tcp-segmentation-offload; do
+    expect_grep "^$feature: on" /tmp/out
+done
+EOF
+    gcheck "$iface: ethtool -c" IFACE="$iface" <<'EOF'
+ethtool -c "$IFACE" | tee /tmp/out
+expect_grep '^rx-usecs:' /tmp/out
+EOF
+    gcheck "$iface: ethtool -g" IFACE="$iface" <<'EOF'
+ethtool -g "$IFACE" | tee /tmp/out
+expect_grep '^RX:' /tmp/out
+EOF
+    gcheck "$iface: ethtool -l" IFACE="$iface" <<'EOF'
+ethtool -l "$IFACE" | tee /tmp/out
+expect_grep '^RX:' /tmp/out
+EOF
+    gcheck "$iface: ethtool -S has port and ring counters" IFACE="$iface" <<'EOF'
+ethtool -S "$IFACE" >/tmp/out
+expect_ge "$(wc -l </tmp/out)" 20 "number of statistics"
+expect_grep '^ +rx_packets: [0-9]+' /tmp/out
+expect_grep '^ +tx_packets: [0-9]+' /tmp/out
+EOF
+    gcheck "$iface: ethtool -T shows hardware receive time stamps" IFACE="$iface" <<'EOF'
+ethtool -T "$IFACE" | tee /tmp/out
+expect_grep 'hardware-receive' /tmp/out
+EOF
+    gcheck "$iface: ethtool -a" IFACE="$iface" <<'EOF'
+expect_command ethtool -a "$IFACE"
+EOF
+    gcheck "$iface: ethtool -P shows a permanent address" IFACE="$iface" <<'EOF'
+ethtool -P "$IFACE" >/tmp/out
+expect_grep 'Permanent address: ([0-9a-f]{2}:){5}[0-9a-f]{2}' /tmp/out
+EOF
+}
+
+check_get_paths eno1
+check_get_paths eno1d1
+
+gcheck "eno1: ethtool -C rx-usecs, tx-usecs, adaptive-rx: set, read back, restore" <<'EOF'
+coalesce_value() {
+    ethtool -c eno1 | awk -v key="$1" '$1 == key { print $2 }'
+}
+original_rx=$(coalesce_value rx-usecs:)
+original_tx=$(coalesce_value tx-usecs:)
+original_adaptive=$(ethtool -c eno1 | awk '/^Adaptive RX:/ { print $3 }')
+expect_command ethtool -C eno1 adaptive-rx off rx-usecs 33 tx-usecs 21
+expect_eq "$(coalesce_value rx-usecs:)" 33 "rx-usecs"
+expect_eq "$(coalesce_value tx-usecs:)" 21 "tx-usecs"
+expect_command ethtool -C eno1 adaptive-rx "$original_adaptive" rx-usecs "$original_rx" tx-usecs "$original_tx"
+expect_eq "$(coalesce_value rx-usecs:)" "$original_rx" "restored rx-usecs"
+EOF
+
+gcheck "eno1: ethtool -C rx-frames, tx-frames: set, read back, restore" <<'EOF'
+coalesce_value() {
+    ethtool -c eno1 | awk -v key="$1" '$1 == key { print $2 }'
+}
+original_rx=$(coalesce_value rx-frames:)
+original_tx=$(coalesce_value tx-frames:)
+expect_command ethtool -C eno1 rx-frames 40 tx-frames 12
+expect_eq "$(coalesce_value rx-frames:)" 40 "rx-frames"
+expect_eq "$(coalesce_value tx-frames:)" 12 "tx-frames"
+expect_command ethtool -C eno1 rx-frames "$original_rx" tx-frames "$original_tx"
+EOF
+
+gcheck "eno1: ethtool -C with an unsupported parameter fails cleanly" <<'EOF'
+if ethtool -C eno1 rx-usecs-irq 5; then
+    fail "rx-usecs-irq was accepted"
+fi
+EOF
+
+gcheck "eno1: ethtool -K gro off and on" <<'EOF'
+expect_command ethtool -K eno1 gro off
+ethtool -k eno1 >/tmp/out
+expect_grep '^generic-receive-offload: off' /tmp/out
+expect_command ethtool -K eno1 gro on
+ethtool -k eno1 >/tmp/out
+expect_grep '^generic-receive-offload: on' /tmp/out
+EOF
+
+gcheck "eno1: ethtool -K rxvlan off and on" <<'EOF'
+expect_command ethtool -K eno1 rxvlan off
+ethtool -k eno1 >/tmp/out
+expect_grep '^rx-vlan-offload: off' /tmp/out
+expect_command ethtool -K eno1 rxvlan on
+ethtool -k eno1 >/tmp/out
+expect_grep '^rx-vlan-offload: on' /tmp/out
+EOF
+
+gcheck "eno1: ethtool -G rx 512 tx 512: set, read back, restore" <<'EOF'
+current_ring() {
+    ethtool -g eno1 | awk -v key="$1:" '/^Current hardware settings/ { current = 1 } current && $1 == key { print $2; exit }'
+}
+original_rx=$(current_ring RX)
+original_tx=$(current_ring TX)
+echo "original rx=$original_rx tx=$original_tx"
+expect_command ethtool -G eno1 rx 512 tx 512
+expect_eq "$(current_ring RX)" 512 "RX ring"
+expect_eq "$(current_ring TX)" 512 "TX ring"
+expect_command ethtool -G eno1 rx "$original_rx" tx "$original_tx"
+expect_eq "$(current_ring RX)" "$original_rx" "restored RX ring"
+EOF
+
+gcheck "eno1: ethtool -L rx channels: set, read back, restore" <<'EOF'
+current_channels() {
+    ethtool -l eno1 | awk -v key="$1:" '/^Current hardware settings/ { current = 1 } current && $1 == key { print $2; exit }'
+}
+original_rx=$(current_channels RX)
+new_rx=1
+if [ "$original_rx" = 1 ]; then
+    new_rx=2
+fi
+echo "original rx=$original_rx, test value $new_rx"
+expect_command ethtool -L eno1 rx "$new_rx"
+expect_eq "$(current_channels RX)" "$new_rx" "RX channels"
+expect_command ethtool -L eno1 rx "$original_rx"
+expect_eq "$(current_channels RX)" "$original_rx" "restored RX channels"
+EOF
+
+gcheck "eno1: ethtool -A rx off tx off: set, read back, restore" <<'EOF'
+pause_value() {
+    ethtool -a eno1 | awk -v key="$1:" '$1 == key { print $2 }'
+}
+original_rx=$(pause_value RX)
+original_tx=$(pause_value TX)
+expect_command ethtool -A eno1 rx off tx off
+expect_eq "$(pause_value RX)" off "RX pause"
+expect_eq "$(pause_value TX)" off "TX pause"
+expect_command ethtool -A eno1 rx "$original_rx" tx "$original_tx"
+EOF
+
+gcheck "eno1: ethtool -p (identify LED) for 1 s" <<'EOF'
+expect_command ethtool -p eno1 1
+EOF
+
+wait_for_slaves_up 20
+check_node_network "after the ethtool changes"
+tap_done

@@ -6,3 +6,10 @@ indent_style = space
 indent_size = 4
 switch_case_indent = true
 binary_next_line = true
+
+# Test cases are shell scripts without the .sh extension.
+[tests/cases/*]
+indent_style = space
+indent_size = 4
+switch_case_indent = true
+binary_next_line = true

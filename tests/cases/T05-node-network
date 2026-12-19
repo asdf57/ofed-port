@@ -1,0 +1,24 @@
+#!/bin/bash
+#
+# T05-node-network: bond0 from ifupdown over eno1 + eno1d1 came up at boot.
+#
+# Nothing in the harness changes bond0 before this case. networking.service must be active, bond0 must
+# have both slaves with carrier, and ping to the peer must go through the active slave. This case shows
+# the missing-netdev failure: no eno1/eno1d1, so bond0 has no slaves.
+#
+# Run by tests/run.sh (it sets VM_SSH_PORT, QMP_SOCK, RUN_DIR, CASE_DIR, DRIVER and NO_CARD).
+# shellcheck source=../lib/common.sh
+source "$(dirname "$0")/../lib/common.sh"
+# shellcheck source=../lib/checks.sh
+source "$LIB_DIR/checks.sh"
+
+gcheck "no failed systemd units" <<'EOF'
+systemctl --failed --no-legend --no-pager >/tmp/failed-units
+if [ -s /tmp/failed-units ]; then
+    cat /tmp/failed-units
+    exit 1
+fi
+EOF
+
+check_node_network "at boot"
+tap_done

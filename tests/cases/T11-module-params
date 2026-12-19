@@ -1,0 +1,112 @@
+#!/bin/bash
+#
+# T11-module-params: the node's mlx4_core options are accepted.
+#
+# /sys/module/mlx4_core/parameters must show each option. In --no-card mode only the module part runs
+# (modprobe without a device).
+#
+# Run by tests/run.sh (it sets VM_SSH_PORT, QMP_SOCK, RUN_DIR, CASE_DIR, DRIVER and NO_CARD).
+# shellcheck source=../lib/common.sh
+source "$(dirname "$0")/../lib/common.sh"
+# shellcheck source=../lib/checks.sh
+source "$LIB_DIR/checks.sh"
+
+# check_parameter NAME VALUE: /sys/module/mlx4_core/parameters/NAME is VALUE (",0" array tails ignored).
+check_parameter() {
+    gcheck "/sys/module/mlx4_core/parameters/$1 = $2" NAME="$1" VALUE="$2" <<'EOF'
+actual=$(cat "/sys/module/mlx4_core/parameters/$NAME")
+echo "$NAME: $actual"
+expect_eq "$(echo "$actual" | sed -E 's/(,0)+$//')" "$VALUE" "$NAME"
+EOF
+}
+
+# check_intree_rejects_full_conf: would the in-tree driver load with the full option line? (It is the
+# proposed fallback driver.) Known result: no, log_num_mgm_entry_size=-10 is out of its range.
+check_intree_rejects_full_conf() {
+    # The rejection message is expected in the kernel log of this case.
+    echo 'mlx4_core: mlx4_log_num_mgm_entry_size \(-10\) not in legal range' >>"$CASE_DIR/dmesg-allow.txt"
+    TAP_TODO="in-tree mlx4_core accepts log_num_mgm_entry_size only in -7..0 or 7..12; -10 is OFED-only"
+    gcheck "the full node option line loads mlx4_core" CONF="$(cat "$LIB_DIR/node-mlx4_core.conf")" <<'EOF'
+write_modprobe_conf "$CONF"
+if [ "$NO_CARD" = 1 ]; then
+    remove_mlx4_modules
+else
+    unload_mlx4_stack
+fi
+modprobe mlx4_core
+status=$?
+dmesg | grep 'mlx4_core: mlx4_log_num_mgm_entry_size' | tail -1
+exit "$status"
+EOF
+    TAP_TODO=""
+    # The journal has a resolution of 1 s: the next checks must not see this message.
+    sleep 2
+}
+
+gcheck "modinfo -p mlx4_core declares every node option" <<'EOF'
+modinfo -p mlx4_core >/tmp/parameters
+for option in num_vfs port_type_array probe_vf msi_x log_num_mgm_entry_size; do
+    expect_grep "^$option:" /tmp/parameters
+done
+EOF
+
+if [ "$DRIVER" = intree ]; then
+    check_intree_rejects_full_conf
+fi
+
+gcheck "install the node mlx4_core.conf ($DRIVER variant)" CONF="$(node_conf)" <<'EOF'
+write_modprobe_conf "$CONF"
+EOF
+start_epoch=$(guest_epoch)
+
+if [ "$NO_CARD" = 1 ]; then
+    gcheck "modprobe mlx4_core with the node options (no device)" <<'EOF'
+remove_mlx4_modules
+expect_command modprobe mlx4_core
+EOF
+else
+    if ! g "sudo lspci -vvv -s $(card_bdf)" | grep -q 'Single Root I/O Virtualization'; then
+        tap_diag "the device has no SR-IOV capability: num_vfs/probe_vf are accepted but cannot work"
+    fi
+    gcheck "reload the mlx4 stack with the node options" <<'EOF'
+reload_mlx4_stack
+EOF
+fi
+
+check_parameter num_vfs 4
+check_parameter port_type_array 2,2
+check_parameter probe_vf 4
+check_parameter msi_x 17
+if [ "$DRIVER" = intree ]; then
+    tap_skip "/sys/module/mlx4_core/parameters/log_num_mgm_entry_size = -10" "in-tree rejects -10 (see above)"
+else
+    check_parameter log_num_mgm_entry_size -10
+fi
+
+gcheck "no 'unknown parameter', 'bad value', 'invalid' or 'legal range' for mlx4_core in the kernel log" \
+    SINCE="$start_epoch" <<'EOF'
+journalctl -k --since "@$SINCE" -o cat >/tmp/kernel.log
+expect_no_grep 'mlx4_core.*(unknown parameter|bad value|invalid|ignoring|legal range)' /tmp/kernel.log
+EOF
+
+if [ "$NO_CARD" = 1 ]; then
+    gcheck "cleanup" <<'EOF'
+rm -f /etc/modprobe.d/mlx4_core.conf
+expect_command modprobe -r mlx4_core
+EOF
+else
+    gcheck "the PF probed with the options: eno1 and eno1d1 exist" <<'EOF'
+expect_command netdevs_present
+EOF
+    gcheck "ifup bond0" <<'EOF'
+expect_command ifup bond0
+EOF
+    wait_for_slaves_up 15
+    check_node_network "with the node module options"
+    gcheck "cleanup: remove mlx4_core.conf, reload, ifup bond0" <<'EOF'
+rm -f /etc/modprobe.d/mlx4_core.conf
+reload_mlx4_stack
+expect_command ifup bond0
+EOF
+fi
+tap_done

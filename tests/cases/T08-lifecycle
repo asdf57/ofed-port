@@ -1,0 +1,117 @@
+#!/bin/bash
+#
+# T08-lifecycle: the network survives ifdown/ifup, a driver reload and a reboot.
+#
+# Steps: ifdown/ifup bond0; unload and load the mlx4 and IB stack; for OFED also openibd restart;
+# reboot. After each step all T05 checks must pass again.
+#
+# Run by tests/run.sh (it sets VM_SSH_PORT, QMP_SOCK, RUN_DIR, CASE_DIR, DRIVER and NO_CARD).
+# shellcheck source=../lib/common.sh
+source "$(dirname "$0")/../lib/common.sh"
+# shellcheck source=../lib/checks.sh
+source "$LIB_DIR/checks.sh"
+
+# check_ifdown_ifup: bond0 goes down, releases the slaves, and comes back.
+check_ifdown_ifup() {
+    gcheck "ifdown bond0" <<'EOF'
+expect_command ifdown bond0
+if ip link show bond0 2>/dev/null | grep -q "state UP"; then
+    fail "bond0 is still UP"
+fi
+EOF
+    gcheck "ifdown released the slaves" <<'EOF'
+expect_missing /sys/class/net/eno1/master
+expect_missing /sys/class/net/eno1d1/master
+EOF
+    gcheck "ifup bond0" <<'EOF'
+expect_command ifup bond0
+EOF
+    check_node_network "after ifdown/ifup"
+}
+
+# check_module_reload: unload the whole stack, load mlx4_core, then ifup bond0.
+check_module_reload() {
+    gcheck "unload mlx4_ib, mlx4_en, mlx4_core and the IB core stack" <<'EOF'
+unload_mlx4_stack
+remove_ib_stack
+for module in mlx4_ib mlx4_en mlx4_core ib_core mlx_compat; do
+    if module_loaded "$module"; then
+        fail "$module is still loaded"
+    fi
+done
+EOF
+    gcheck "eno1 and eno1d1 are gone after the unload" <<'EOF'
+expect_missing /sys/class/net/eno1
+expect_missing /sys/class/net/eno1d1
+EOF
+    gcheck "modprobe mlx4_core loads mlx4_en and mlx4_ib, eno1 and eno1d1 come back" <<'EOF'
+expect_command modprobe mlx4_core
+mlx4_ib_loaded() {
+    module_loaded mlx4_ib
+}
+wait_until 30 netdevs_present
+wait_until 30 mlx4_ib_loaded
+udevadm settle
+lsmod | grep -E '^(mlx4|ib_core|mlx_compat)'
+expect_exists /sys/class/net/eno1
+expect_exists /sys/class/net/eno1d1
+expect_command module_loaded mlx4_en
+expect_command module_loaded mlx4_ib
+EOF
+    gcheck "ifup bond0 after the reload" <<'EOF'
+expect_command ifup bond0
+EOF
+    wait_for_slaves_up 15
+    check_node_network "after the module reload"
+}
+
+# check_openibd_restart: OFED only; openibd restart must give back the DKMS stack.
+check_openibd_restart() {
+    gcheck "ifdown bond0 before openibd restart" <<'EOF'
+expect_command ifdown bond0
+EOF
+    gcheck "/etc/init.d/openibd restart exits 0" <<'EOF'
+expect_exists /etc/init.d/openibd
+expect_command /etc/init.d/openibd restart
+EOF
+    wait_guest 30 <<'EOF'
+netdevs_present
+EOF
+    gcheck "after openibd restart the DKMS stack is loaded and eno1/eno1d1 exist" <<'EOF'
+for module in mlx4_core mlx4_en mlx4_ib; do
+    file=$(modinfo -n "$module")
+    echo "$module: $file"
+    case $file in
+        */updates/dkms/*) ;;
+        *) fail "$module is not from updates/dkms" ;;
+    esac
+    expect_command module_loaded "$module"
+done
+expect_exists /sys/class/net/eno1
+expect_exists /sys/class/net/eno1d1
+EOF
+    gcheck "ifup bond0 after openibd restart" <<'EOF'
+expect_command ifup bond0
+EOF
+    wait_for_slaves_up 15
+    check_node_network "after openibd restart"
+}
+
+if ! ensure_peer >/dev/null; then
+    bail "peer namespace set up"
+fi
+check_ifdown_ifup
+if [ "$NO_CARD" = 1 ]; then
+    tap_skip "unload and load the mlx4 stack" "no card"
+else
+    check_module_reload
+    if [ "$DRIVER" = ofed ]; then
+        check_openibd_restart
+    fi
+fi
+if ! hcheck "reboot (the guest comes back with a new boot id)" guest_reboot 600; then
+    bail "the guest did not come back after the reboot"
+fi
+install_guest_lib
+check_node_network "after the reboot"
+tap_done

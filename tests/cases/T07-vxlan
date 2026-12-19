@@ -1,0 +1,96 @@
+#!/bin/bash
+#
+# T07-vxlan: a VXLAN overlay over bond0 carries traffic.
+#
+# VNI 1 and UDP port 8472, as a typical VXLAN overlay network uses. One VTEP is in the root namespace
+# on bond0, one is in the peer namespace. The encapsulated traffic goes through the card port.
+#
+# Run by tests/run.sh (it sets VM_SSH_PORT, QMP_SOCK, RUN_DIR, CASE_DIR, DRIVER and NO_CARD).
+# shellcheck source=../lib/common.sh
+source "$(dirname "$0")/../lib/common.sh"
+# shellcheck source=../lib/checks.sh
+source "$LIB_DIR/checks.sh"
+
+# remove_vxlan: delete the test VXLAN devices (missing devices are fine).
+remove_vxlan() {
+    guest_run >/dev/null 2>&1 <<'EOF'
+ip link del vxt1
+ip -n peer link del vxt1
+EOF
+}
+
+if ! ensure_peer >/dev/null; then
+    bail "peer namespace set up"
+fi
+remove_vxlan
+
+gcheck "create VXLAN vni 1 dstport 8472 on bond0 (root ns) and on the peer NIC (peer ns)" <<'EOF'
+set -e
+peer_nic=$(peer_device)
+ip link add vxt1 type vxlan id 1 dstport 8472 local "$BOND_IP" dev bond0 nolearning
+ip addr add 10.77.0.1/24 dev vxt1
+ip link set vxt1 up
+bridge fdb append 00:00:00:00:00:00 dev vxt1 dst "$PEER_IP"
+ip -n peer link add vxt1 type vxlan id 1 dstport 8472 local "$PEER_IP" dev "$peer_nic" nolearning
+ip -n peer addr add 10.77.0.2/24 dev vxt1
+ip -n peer link set vxt1 up
+bridge -n peer fdb append 00:00:00:00:00:00 dev vxt1 dst "$BOND_IP"
+ip -d link show vxt1
+EOF
+
+gcheck "VXLAN MTU comes from bond0 (1450)" <<'EOF'
+expect_eq "$(sysfs_net vxt1 mtu)" 1450 "vxt1 MTU"
+EOF
+
+gcheck "ping -c 5 10.77.0.2 over the VXLAN, encapsulated on the active slave" <<'EOF'
+slave=$(active_slave)
+before=$(tx_packets "$slave")
+expect_command ping -c 5 -W 2 10.77.0.2
+after=$(tx_packets "$slave")
+expect_ge "$((after - before))" 5 "packets sent on $slave"
+EOF
+
+gcheck "full-size inner packet with DF (1422 + 28 = VXLAN MTU)" <<'EOF'
+expect_command ping -c 3 -W 2 -M do -s 1422 10.77.0.2
+EOF
+
+gcheck "fragmented inner packet (4000 bytes)" <<'EOF'
+expect_command ping -c 3 -W 2 -s 4000 10.77.0.2
+EOF
+
+gcheck "TCP over the VXLAN (1 MiB to a listener in the peer ns)" <<'EOF'
+cat >/tmp/t07-receive.py <<'PY'
+import socket
+
+server = socket.socket()
+server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+server.bind(("10.77.0.2", 5001))
+server.listen(1)
+server.settimeout(20)
+connection, _ = server.accept()
+total = 0
+while True:
+    data = connection.recv(65536)
+    if not data:
+        break
+    total += len(data)
+with open("/tmp/t07-received", "w") as result:
+    result.write(str(total))
+PY
+cat >/tmp/t07-send.py <<'PY'
+import socket
+
+client = socket.create_connection(("10.77.0.2", 5001), timeout=20)
+client.sendall(b"x" * 1048576)
+client.close()
+PY
+rm -f /tmp/t07-received
+ip netns exec peer python3 /tmp/t07-receive.py &
+sleep 1
+expect_command python3 /tmp/t07-send.py
+wait
+expect_eq "$(cat /tmp/t07-received)" 1048576 "bytes received"
+EOF
+
+remove_vxlan
+tap_done
