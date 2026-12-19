@@ -1,116 +1,146 @@
-# MLNX_OFED 4.9 LTS for Debian 12 (bookworm), ConnectX-3 / ConnectX-3 Pro
+# MLNX_OFED 4.9 LTS for Debian 12 (bookworm), ConnectX-3 and ConnectX-3 Pro
 
-MLNX_OFED 5.x dropped mlx4 (ConnectX-3/-3 Pro). 4.9 LTS still has it but only supports kernels
-up to 5.4. This repo patches 4.9-7.1.0.0 so it builds and installs on Debian 12 with Debian's
-**stock kernel (6.1)**; the same patch series also builds on 5.15.
+MLNX_OFED 5.x does not include the mlx4 driver for ConnectX-3 and ConnectX-3 Pro.
+MLNX_OFED 4.9 LTS includes this driver, but it supports only kernels up to 5.4.
+This repository patches MLNX_OFED 4.9-7.1.0.0 for Debian 12.
+The target kernel is the Debian 12 stock kernel 6.1.0-59-amd64 (package version 6.1.195-1).
 
-## Build
+## Build the packages
 
-Put these in `inputs/` (from NVIDIA, unmodified):
-- `MLNX_OFED_LINUX-4.9-7.1.0.0-debian10.0-x86_64.tgz` (carries every source package)
-- `mft-4.15.1-9-x86_64-deb.tgz` (https://www.mellanox.com/downloads/MFT/mft-4.15.1-9-x86_64-deb.tgz,
-  sha256 dae7f419f8311ee5f4640d3dad2f34b8c45b0386fed7ceb340e9de1829e40ce8)
-- optional: a vendor firmware package (`firmware-nic-*.deb`). It isn't built, only copied to `out/`.
+1. Put these files in the `inputs/` directory. Do not change them.
+   - `MLNX_OFED_LINUX-4.9-7.1.0.0-debian10.0-x86_64.tgz` from NVIDIA. This file contains all the source packages.
+   - `mft-4.15.1-9-x86_64-deb.tgz` from https://www.mellanox.com/downloads/MFT/mft-4.15.1-9-x86_64-deb.tgz.
+     The SHA-256 checksum is `dae7f419f8311ee5f4640d3dad2f34b8c45b0386fed7ceb340e9de1829e40ce8`.
+   - Optional: a vendor firmware package (`firmware-nic-*.deb`). The build does not change this file.
+     It copies the file to `out/`.
+2. Run `./build.sh`. The build uses only Docker. The build time is approximately 3 minutes.
+3. Get the output files from `out/`:
+   - `mft-4.15.1-9-bookworm-x86_64-deb.tgz`: the NVIDIA MFT package with the patched kernel-mft-dkms.
+   - `MLNX_OFED_LINUX-4.9-7.1.0.0-bookworm-x86_64.iso`: the patched MLNX_OFED bundle.
+   - `firmware-nic-*.deb`, if you supplied one.
+   - `SHA256SUMS`: the checksums of the output files.
 
-Then run `./build.sh` (needs only docker, ~3 min). Output in `out/`:
-- `mft-4.15.1-9-bookworm-x86_64-deb.tgz`: stock MFT with the 6.1-patched kernel-mft-dkms
-- `MLNX_OFED_LINUX-4.9-7.1.0.0-bookworm-x86_64.iso`
-- `firmware-nic-*.deb` (if given), `SHA256SUMS`
+## Install on a node
 
-## Install on a node (Debian 12, stock linux-image-amd64)
+The node must use Debian 12 with the stock kernel 6.1.0-59-amd64.
 
-    apt-get install -y linux-headers-$(uname -r) gcc make dkms
-    tar -xzf mft-4.15.1-9-bookworm-x86_64-deb.tgz && (cd mft-4.15.1-9-bookworm-x86_64-deb && ./install.sh)
-    mount -o ro,loop MLNX_OFED_LINUX-4.9-7.1.0.0-bookworm-x86_64.iso /mnt
-    /mnt/mlnxofedinstall --force
-    reboot
+1. Install the kernel and the kernel headers. Hold the versions:
 
-The OFED installer removes and reinstalls mft/kernel-mft-dkms itself (same version, from the ISO),
-so the MFT tgz step is optional. All kernel modules are built by DKMS on the node and rebuilt
-automatically for new Debian kernels.
+        apt-get install linux-image-amd64=6.1.195-1 linux-headers-amd64=6.1.195-1
+        apt-mark hold linux-image-amd64 linux-headers-amd64
+
+2. Install the build tools:
+
+        apt-get install -y gcc make dkms
+
+3. Optional: install MFT from the tgz file:
+
+        tar -xzf mft-4.15.1-9-bookworm-x86_64-deb.tgz
+        cd mft-4.15.1-9-bookworm-x86_64-deb
+        ./install.sh
+
+4. Mount the ISO file and run the installer:
+
+        mount -o ro,loop MLNX_OFED_LINUX-4.9-7.1.0.0-bookworm-x86_64.iso /mnt
+        /mnt/mlnxofedinstall --force
+
+5. Reboot the node.
+
+Step 3 is optional because the OFED installer removes MFT and installs the same MFT version from the ISO.
+DKMS builds all kernel modules on the node.
+
+> **Caution:** Do not install a different kernel version without a test.
+> Debian kernel updates can change the configure results of OFED.
+> Test each new kernel on one node before you install it on other nodes.
 
 ## What is patched
 
-Every change to NVIDIA's code is a patch in `patches/`. Where the kernel's own 6.1 mlx4 driver
-(or upstream) already solved the same problem, the patch does it the same way, guarded by a configure
-check so the code still builds on Focal's 5.4.
+Each change to the NVIDIA code is a patch in `patches/`.
+Some problems are also fixed in the kernel 6.1 mlx4 driver or in the upstream kernel.
+For these problems, the patch uses the same solution.
+A configure check controls each change, thus the code also builds on Ubuntu 20.04 (kernel 5.4).
 
-### mlx4 / RDMA kernel drivers (mlnx-ofed-kernel)
-Runtime fixes (built fine, but broke on a running 6.1 system):
-- **Patched mlx4_en so eno1/eno1d1 get created on 6.1** ([patch](patches/mlnx-ofed-kernel-4.9-7.1.0.0/backports/0307-BACKPORT-mlx4_en-declare-supported_coalesce_params.patch)).
-  Since 5.7 the kernel refuses to register a network interface whose driver supports `ethtool -C`
-  without declaring which coalescing settings it accepts. Added that declaration with the same flags
-  the kernel's own mlx4_en uses; this also makes `ethtool -C` work.
-- **Patched module selection so DKMS builds only the mlx4 stack** ([patch](patches/mlnx-ofed-kernel-4.9-7.1.0.0/pre-configure/0007-dkms-default-to-the-mlx4-stack-only-no-mlx5-mlxfw.patch)).
-  mlx5 isn't ported, and with it in the default set every DKMS build failed.
+### mlx4 and RDMA kernel drivers (mlnx-ofed-kernel)
 
-Build fixes (kernel APIs renamed or removed between 5.4 and 6.1; same behavior, new spelling):
-- **Patched the compat headers for things 6.1 moved or removed**: `ethtool.h` no longer pulled in by
-  `netdevice.h` ([patch](patches/mlnx-ofed-kernel-4.9-7.1.0.0/pre-configure/0001-compat-include-linux-ethtool.h-from-netdevice.h.patch)),
-  `uninitialized_var()` ([patch](patches/mlnx-ofed-kernel-4.9-7.1.0.0/pre-configure/0002-compat-provide-uninitialized_var-removed-in-5.9.patch)).
-- **Patched memory-map locking for the 5.8 rename** (`mmap_sem` → `mmap_lock` helpers, as upstream
-  converted every driver) ([patch](patches/mlnx-ofed-kernel-4.9-7.1.0.0/pre-configure/0003-compat-add-HAVE_MMAP_READ_LOCK-and-mmap_-read-write-.patch)) ([patch](patches/mlnx-ofed-kernel-4.9-7.1.0.0/backports/0301-BACKPORT-use-mmap_-read-write-_-lock-unlock-instead-.patch)).
-- **Added configure checks for 5.6–6.1 API changes** so OFED picks the right code for 6.1
+Runtime fixes. Without these patches, the build is correct but the driver fails on a running 6.1 system:
+
+- **mlx4_en: create the network interfaces (eno1, eno1d1) on kernel 6.1** ([patch](patches/mlnx-ofed-kernel-4.9-7.1.0.0/backports/0307-BACKPORT-mlx4_en-declare-supported_coalesce_params.patch)).
+  Since kernel 5.7, the kernel does not register a network interface if its driver supports `ethtool -C` but does not declare the supported coalesce settings.
+  The patch adds this declaration with the same flags as the kernel mlx4_en driver.
+  The patch also makes `ethtool -C` work.
+- **DKMS: build only the mlx4 driver stack** ([patch](patches/mlnx-ofed-kernel-4.9-7.1.0.0/pre-configure/0007-dkms-default-to-the-mlx4-stack-only-no-mlx5-mlxfw.patch)).
+  The mlx5 driver is not ported. If mlx5 is in the default module set, each DKMS build fails.
+
+Build fixes. Kernel functions changed names or arguments between kernel 5.4 and kernel 6.1.
+These patches use the new functions. The behavior does not change.
+
+- **Compat headers: add items that kernel 6.1 moved or removed.**
+  `netdevice.h` does not include `ethtool.h` since kernel 5.13 ([patch](patches/mlnx-ofed-kernel-4.9-7.1.0.0/pre-configure/0001-compat-include-linux-ethtool.h-from-netdevice.h.patch)).
+  The kernel removed `uninitialized_var()` in kernel 5.9 ([patch](patches/mlnx-ofed-kernel-4.9-7.1.0.0/pre-configure/0002-compat-provide-uninitialized_var-removed-in-5.9.patch)).
+- **Memory-map lock: use the `mmap_lock` functions.** Kernel 5.8 replaced `mmap_sem`.
+  The patches use the same functions as the upstream drivers ([patch](patches/mlnx-ofed-kernel-4.9-7.1.0.0/pre-configure/0003-compat-add-HAVE_MMAP_READ_LOCK-and-mmap_-read-write-.patch)) ([patch](patches/mlnx-ofed-kernel-4.9-7.1.0.0/backports/0301-BACKPORT-use-mmap_-read-write-_-lock-unlock-instead-.patch)).
+- **Configure: add checks for kernel 5.6 to 6.1 changes.** OFED then selects the correct code for kernel 6.1
   ([patch](patches/mlnx-ofed-kernel-4.9-7.1.0.0/pre-configure/0004-compat-add-configure-checks-for-5.6-5.14-API-changes.patch)) ([patch](patches/mlnx-ofed-kernel-4.9-7.1.0.0/pre-configure/0008-compat-6.1-support-configure-checks-and-header-fallb.patch)) ([patch](patches/mlnx-ofed-kernel-4.9-7.1.0.0/pre-configure/0009-compat-configure-checks-the-storage-ULPs-need-on-6.1.patch)).
-- **Patched the module makefile** so 5.12+ kernels link the modules ([patch](patches/mlnx-ofed-kernel-4.9-7.1.0.0/pre-configure/0005-makefile-pass-LINUXINCLUDE-without-literal-backslash.patch)).
-- **Patched an export check that guessed wrong on 6.1** (it grepped kernel sources instead of trusting
-  `Module.symvers`, so mlx4_en referenced a symbol 6.1 doesn't export) ([patch](patches/mlnx-ofed-kernel-4.9-7.1.0.0/pre-configure/0006-compat-LB_CHECK_SYMBOL_EXPORT-trust-Module.symvers-w.patch)).
-- **Switched `/* fall through */` comments to `fallthrough;`** (required by 5.15+ warnings + `-Werror`) ([patch](patches/mlnx-ofed-kernel-4.9-7.1.0.0/backports/0300-BACKPORT-use-fallthrough-instead-of-fall-through-com.patch)).
-- **Patched RDMA memory pinning for the 5.9 `get_user_pages_remote()` signature** ([patch](patches/mlnx-ofed-kernel-4.9-7.1.0.0/backports/0302-BACKPORT-umem_odp-get_user_pages_remote-without-task.patch)).
-- **Patched mlx4 crash-dump procfs for `struct proc_ops`** (5.6) ([patch](patches/mlnx-ofed-kernel-4.9-7.1.0.0/backports/0303-BACKPORT-mlx4-crdump-use-struct-proc_ops-on-5.6.patch)).
-- **Patched mlx4_en RX page release for the 5.14 `__skb_frag_unref()` signature** ([patch](patches/mlnx-ofed-kernel-4.9-7.1.0.0/backports/0304-BACKPORT-mlx4_en-__skb_frag_unref-takes-a-recycle-ar.patch)).
-- **Patched the RDMA core, IPoIB and blk-mq-rdma for 6.1**: sysfs attribute groups, removed P2P DMA
-  helper, MAC address helpers, `blk_mq_map_queues()` return type ([patch](patches/mlnx-ofed-kernel-4.9-7.1.0.0/backports/0305-BACKPORT-RDMA-core-IPoIB-and-blk-mq-rdma-build-on-6..patch)).
-- **Patched mlx4 for 6.1**: old `pci_*` DMA calls → the generic DMA API, MAC address set through
-  `eth_hw_addr_set()`, sysfs groups, an unsigned `bitmap_weight()` ([patch](patches/mlnx-ofed-kernel-4.9-7.1.0.0/backports/0306-BACKPORT-mlx4-builds-on-6.1.patch)).
-  All the same way the kernel's own mlx4 driver was converted.
+- **Module makefile: link the modules on kernel 5.12 and later** ([patch](patches/mlnx-ofed-kernel-4.9-7.1.0.0/pre-configure/0005-makefile-pass-LINUXINCLUDE-without-literal-backslash.patch)).
+- **Configure: correct the symbol export check.** The old check searched the kernel source files and gave an incorrect result on kernel 6.1.
+  Then mlx4_en used a symbol that kernel 6.1 does not export. The check now uses `Module.symvers` ([patch](patches/mlnx-ofed-kernel-4.9-7.1.0.0/pre-configure/0006-compat-LB_CHECK_SYMBOL_EXPORT-trust-Module.symvers-w.patch)).
+- **Source: replace `/* fall through */` comments with `fallthrough;`.** Kernel 5.15 and later require this keyword when `-Werror` is set ([patch](patches/mlnx-ofed-kernel-4.9-7.1.0.0/backports/0300-BACKPORT-use-fallthrough-instead-of-fall-through-com.patch)).
+- **RDMA memory pinning: use the kernel 5.9 arguments of `get_user_pages_remote()`** ([patch](patches/mlnx-ofed-kernel-4.9-7.1.0.0/backports/0302-BACKPORT-umem_odp-get_user_pages_remote-without-task.patch)).
+- **mlx4 crash dump: use `struct proc_ops` (kernel 5.6)** ([patch](patches/mlnx-ofed-kernel-4.9-7.1.0.0/backports/0303-BACKPORT-mlx4-crdump-use-struct-proc_ops-on-5.6.patch)).
+- **mlx4_en receive path: use the kernel 5.14 arguments of `__skb_frag_unref()`** ([patch](patches/mlnx-ofed-kernel-4.9-7.1.0.0/backports/0304-BACKPORT-mlx4_en-__skb_frag_unref-takes-a-recycle-ar.patch)).
+- **RDMA core, IPoIB and blk-mq-rdma: build on kernel 6.1.** The patch changes the sysfs attribute groups, a removed P2P DMA function,
+  the MAC address functions and the return type of `blk_mq_map_queues()` ([patch](patches/mlnx-ofed-kernel-4.9-7.1.0.0/backports/0305-BACKPORT-RDMA-core-IPoIB-and-blk-mq-rdma-build-on-6..patch)).
+- **mlx4: build on kernel 6.1.** The patch replaces the old `pci_*` DMA functions with the generic DMA functions.
+  It sets the MAC address with `eth_hw_addr_set()`. It also changes the sysfs groups and a `bitmap_weight()` type.
+  The kernel mlx4 driver uses the same changes ([patch](patches/mlnx-ofed-kernel-4.9-7.1.0.0/backports/0306-BACKPORT-mlx4-builds-on-6.1.patch)).
 
 ### Other kernel packages
-- **Patched MFT's kernel module (needed for `mst start`/`mlxconfig`)**: `pci_map_single()` →
-  `dma_map_single()`, as removed in 5.18 ([patch](patches/kernel-mft-4.15.1/0001-mst_pciconf-use-dma_-map-unmap-_single.patch)).
-- **Patched rshim** (BlueField; unused here, but the installer's default profile requires it) for
-  6.1 terminal helpers ([patch](patches/rshim-1.18/0001-rshim-build-on-6.1-termios-helpers-INIT_C_CC.patch)).
-- **Patched iSER, iSER target and SRP** (storage; unused here, required by the default profile) for
-  5.12–6.1 SCSI/iSCSI API renames ([patch](patches/iser-4.9/0001-iser-build-on-5.12-and-6.1.patch)) ([patch](patches/isert-4.9/0001-isert-build-on-5.12-and-6.1.patch)) ([patch](patches/srp-4.9/0001-srp-build-on-5.12-and-6.1.patch)).
+
+- **MFT kernel module: use `dma_map_single()`.** Kernel 5.18 removed `pci_map_single()`.
+  `mst start` and `mlxconfig` need this module ([patch](patches/kernel-mft-4.15.1/0001-mst_pciconf-use-dma_-map-unmap-_single.patch)).
+- **rshim: use local terminal functions on kernel 6.1.** This module is for BlueField and is not used on ConnectX-3.
+  The default installer profile requires it ([patch](patches/rshim-1.18/0001-rshim-build-on-6.1-termios-helpers-INIT_C_CC.patch)).
+- **iSER, iSER target and SRP: use the kernel 5.12 to 6.1 SCSI and iSCSI names.** These storage modules are not used.
+  The default installer profile requires them ([patch](patches/iser-4.9/0001-iser-build-on-5.12-and-6.1.patch)) ([patch](patches/isert-4.9/0001-isert-build-on-5.12-and-6.1.patch)) ([patch](patches/srp-4.9/0001-srp-build-on-5.12-and-6.1.patch)).
 
 ### Installer (mlnxofedinstall)
-- **Debian 12 package names** (OpenSSL 3, gfortran 12, no dpatch) ([patch](patches/installer/0001-mlnxofedinstall-debian12-package-names.patch)).
-- **Post-install check looks for mlx4 modules instead of mlx5** ([patch](patches/installer/0002-mlnxofedinstall-verify-mlx4-modules-not-mlx5.patch)).
-- **NVMe-oF, NFS-over-RDMA and soft-RoCE off by default** (not ported / not in the bundle) ([patch](patches/installer/0003-mlnxofedinstall-disable-unported-kernel-packages.patch)).
-- **Use Debian's rdma-core userspace (`--upstream-libs`) by default**, so OFED's old libmlx4 isn't
-  mixed with bookworm's libibverbs ([patch](patches/installer/0004-mlnxofedinstall-default-to-upstream-libs.patch)).
-- Not a patch: the bundle's `distro` file says `skip-distro-check`, so no flag is needed on Debian 12
-  (`build/make-bundle.sh`).
+
+- **Use the Debian 12 package names** (OpenSSL 3, gfortran 12, no dpatch) ([patch](patches/installer/0001-mlnxofedinstall-debian12-package-names.patch)).
+- **Make the post-install check look for the mlx4 modules, not the mlx5 modules** ([patch](patches/installer/0002-mlnxofedinstall-verify-mlx4-modules-not-mlx5.patch)).
+- **Disable NVMe-oF, NFS over RDMA and soft-RoCE by default.** These packages are not ported or are not in the bundle ([patch](patches/installer/0003-mlnxofedinstall-disable-unported-kernel-packages.patch)).
+- **Use the Debian rdma-core user-space libraries by default (`--upstream-libs`).** This prevents a mix of the old OFED libmlx4 and the Debian 12 libibverbs ([patch](patches/installer/0004-mlnxofedinstall-default-to-upstream-libs.patch)).
+- Not a patch: the `distro` file of the bundle contains `skip-distro-check`. Thus the installer needs no flag on Debian 12 (`build/make-bundle.sh`).
 
 ### Rebuilt without changes
-- **mstflint 4.14**: same source, rebuilt because the stock package links OpenSSL 1.1, which bookworm
-  doesn't have (`build/build-mstflint-deb.sh`).
 
-## Differences from the Focal driver (OFED 4.9-3.1.5.0 on Ubuntu 5.4)
+- **mstflint 4.14**: the build uses the same source again. The stock package links to OpenSSL 1.1, and Debian 12 does not have OpenSSL 1.1 (`build/build-mstflint-deb.sh`).
 
-> **Warning:** on Debian's 6.1 kernel, three things behave differently from the older driver. OFED 4.9
-> doesn't support the newer kernel interfaces involved; the patches here don't cause them. Everything
-> else matches: module parameters are identical, and the patches compile to the same driver logic on
-> Focal's kernel (see `compare/` and NOTES.md).
+## Differences from the Ubuntu 20.04 driver (OFED 4.9-3.1.5.0, kernel 5.4)
+
+> **Caution:** On the Debian 6.1 kernel, three functions are different from the old driver.
+> The cause is OFED 4.9, which does not support the new kernel interfaces. The patches do not cause these differences.
+> All other items are the same. The module parameters are identical.
+> On kernel 5.4, the patched source compiles to the same driver logic (refer to `compare/` and `NOTES.md`).
 >
-> 1. **VXLAN offload** is never enabled (the kernel's VXLAN-port interface changed in 5.9). Check a
->    current node with `ethtool -k <mlx4 iface> | grep udp_tnl`: `off [fixed]` there means nothing changes.
-> 2. **`devlink dev param`** shows no mlx4 parameters. The module options (`/etc/modprobe.d`) still work.
-> 3. **NAPI polling** can't check IRQ affinity, so it uses the driver's packet-count fallback.
->    No configuration or functional change.
+> 1. **VXLAN offload** is not available. Kernel 5.9 changed the VXLAN port interface.
+>    To check the old system, run `ethtool -k <mlx4 interface> | grep udp_tnl`.
+>    If the result is `off [fixed]`, this difference has no effect.
+> 2. **`devlink dev param`** shows no mlx4 parameters. The module options in `/etc/modprobe.d` continue to work.
+> 3. **NAPI polling** cannot check the IRQ affinity. The driver uses its packet-count method.
+>    The configuration and the functions do not change.
 >
-> On the reference system, (1) is already off, so none of these change anything there.
+> On the reference system, item 1 is already off. Thus these differences have no effect there.
 >
-> `ethtool -C` used to be on this list. It was worse than listed: 6.1 refused to register the mlx4
-> netdevs at all (no eno1/eno1d1, so bond0 had no slaves). Backport 0307 fixes it, and `ethtool -C`
-> works like on Focal.
+> `ethtool -C` was on this list before. The problem was larger: kernel 6.1 did not register the mlx4 network interfaces.
+> Then eno1 and eno1d1 did not exist, and bond0 had no slaves. Patch 0307 fixes this problem. `ethtool -C` now works.
 
-## Not supported
-- mlx5 (ConnectX-4 and newer) is not built
-- NVMe over Fabrics (mlnx-nvme) is not ported; nfsrdma/rdma-rxe are not in the debian10 bundle
-- DKMS modules are unsigned (fine without Secure Boot)
-- Verified in VMs only: install, DKMS builds, module load, mst start. An emulated-card test suite
-  (tests/) is in progress; until it passes, netdev registration and bonding are unverified.
-  SR-IOV VFs, RoCE traffic and mlxconfig on a real CX3 Pro still need a hardware test.
+## Limits
 
-Research log: NOTES.md. Earlier 5.15 state: tag `bookworm-5.15-vm-verified`.
+- The build does not include mlx5 (ConnectX-4 and later).
+- NVMe over Fabrics (mlnx-nvme) is not ported. The debian10 bundle does not contain nfsrdma or rdma-rxe.
+- The DKMS modules are not signed. This is satisfactory if Secure Boot is off.
+- Tests in virtual machines show that these items work: the installation, the DKMS builds, the module load and `mst start`.
+- A test suite with an emulated card is in progress (`tests/`). Until it passes, the network interface registration and bonding are not verified.
+- SR-IOV virtual functions, RoCE traffic and `mlxconfig` need a test on a real ConnectX-3 Pro.
+
+The research log is `NOTES.md`. The tag `bookworm-5.15-vm-verified` contains the earlier kernel 5.15 work.
