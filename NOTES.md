@@ -120,3 +120,22 @@ API changes (mlx4_en netdev, ipoib, uaccess, crdump, en_tx).
 
 Kernel sources: kernel.ubuntu.com/mainline v5.15.227 debs exist (linux-image-unsigned, gcc 11.4 jammy,
 headers need libc6>=2.34 + libssl3, so installable on bookworm). Upstream 5.15 is EOL (5.15.227 final).
+
+
+## 2026-12-19: port-6.1 branch (Debian bookworm stock kernel)
+Saved state before this branch: tag `bookworm-5.15-vm-verified`; built outputs in
+work/artifacts/bookworm-5.15-vm-verified/ (SHA256SUMS, SOURCE_COMMIT); VM disk work/vm/disk-5.15-verified.qcow2.
+
+Build target: Debian's own linux-headers-6.1.0-59-amd64 (build/Dockerfile.debian-headers). Pass
+/lib/modules/<kver>/build so OFED configure finds the split -common source dir (as DKMS does).
+Patches: pre-configure/0008 (compat), backports/0305 (core/ipoib/block), 0306 (mlx4).
+From pristine: 6.1.0-59 → 27 modules, 0 errors; 5.15.227 regression → 27 modules, 0 errors.
+
+VM (fresh disk-61.qcow2, Debian 12 + linux-image-amd64 6.1.0-59, cloud kernel purged):
+mlnx-ofed-kernel-dkms ...bookworm61 builds via DKMS on the node; after reboot mlx_compat, ib_core,
+mlx4_core/en/ib, ib_ipoib, rdma_cm, ib_umad, rdma_ucm load from updates/dkms (srcversion matches),
+no unknown-symbol errors. Installer stopped at rshim-dkms, so MFT/knem/userspace not installed yet.
+
+Other DKMS packages on 6.1 (first-pass errors): knem OK; kernel-mft 1 (pci_unmap_single);
+rshim 3 (termios helpers); iser 1; srp 3+; isert 249 (iscsi_cmd/iscsi_conn renamed); mlnx-nvme 41+.
+DKMS modules are unsigned: fine without Secure Boot; with Secure Boot they need a MOK-enrolled key.
