@@ -155,3 +155,26 @@ DKMS modules are unsigned: fine without Secure Boot; with Secure Boot they need 
   name), OFED ISO, firmware deb passthrough, SHA256SUMS.
 - Fresh stock-6.1 VM, node procedure as written: MFT ./install.sh ok (kernel-mft-dkms built by DKMS),
   mount ISO + mlnxofedinstall --force ok, reboot: mlx4 stack from updates/dkms, 7 DKMS packages, mst start ok.
+
+## 2026-12-19: comparison with the reference driver (OFED 4.9-3.1.5.0 on Ubuntu 20.04, 5.4)
+Sources: linux.mellanox.com/public/repo/mlnx_ofed/4.9-3.1.5.0/SRPMS. Built mlx4 stack four ways
+(compare/Dockerfile.focal = ubuntu:20.04 + linux-headers 5.4.0-216-generic, gcc 9.4):
+A 4.9-3.1.5.0 on Focal 5.4 | B 4.9-7.1.0.0 on Focal 5.4 | C B + our patches on Focal 5.4 | D C on Debian 6.1.
+
+- A→B (NVIDIA's own changes): mlx4_core/en/ib: one fix (map_clock_to_user only if FW reports it) + version
+  strings. IPoIB: ethtool supported_coalesce_params, client add() returns int. RDMA core: upstream bug fixes
+  (ucma xarray/refcount rewrite, cma, cm, client add error handling). openibd: one extra unload entry.
+- B→C (our patches, same kernel): objdump per object (compare/objcmp.sh): 115/130 identical; the rest only
+  differ in data/string offsets, register allocation, block layout; the source changes behind them are
+  memcpy→eth_hw_addr_set, dev_addr[0]=x→dev_addr_mod, "Fall through"→fallthrough. No logic change.
+- A vs D: module parameters of mlx4_core/en/ib, ib_ipoib, ib_core, ib_uverbs, rdma_cm identical (89 lines,
+  names/types/descriptions). 32 of 258 HAVE_* switches differ; most are kernel signature changes. Real gaps on 6.1:
+  1. VXLAN offload: ndo_udp_tunnel_add is gone (5.9+) and OFED 4.9 has no udp_tunnel_nic path, so the VXLAN
+     UDP port is never programmed: no inner csum/RSS, no hw_enc_features (VXLAN TSO). Focal has it (DMFS is the
+     default steering, so tunnel_offload_mode=vxlan). Matters for VXLAN overlays.
+  2. ethtool -C: mlx4_en_ethtool_ops lacks supported_coalesce_params; 5.7+ ethtool core rejects set_coalesce.
+     Defaults (adaptive moderation) unaffected.
+  3. devlink params (internal_err_reset, max_macs, region_snapshot_enable, ...) not registered: tied to
+     devlink_params_publish, removed upstream. Module params still work.
+  4. irq_to_desc not exported: NAPI uses the packet-count re-arm fallback instead of the IRQ affinity check.
+- Userspace: Focal default is MLNX_LIBS (libibverbs/libmlx4 41mlnx1) unless --upstream-libs; ours is rdma-core.

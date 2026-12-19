@@ -1,0 +1,3 @@
+FROM ubuntu:20.04
+ENV DEBIAN_FRONTEND=noninteractive
+RUN apt-get update -qq && apt-get install -y -qq build-essential autoconf automake libtool m4 python3 bc bison flex libelf-dev kmod quilt patch linux-headers-generic binutils && rm -rf /var/lib/apt/lists/*
