@@ -98,6 +98,10 @@ Runtime fixes. Without these patches, the build is correct but the driver fails 
   Kernel 5.17 and later do not allow direct writes to `dev->dev_addr`. The upstream IPoIB driver uses the same function. This applies only to InfiniBand ports.
 - **Configure: detect the iSCSI target functions with the kernel 5.18 names** ([patch](patches/mlnx-ofed-kernel-4.9-7.1.0.0/pre-configure/0013-compat-isert-transport-checks-also-match-struct-iscs.patch)).
   Without this patch, the iSER target does not register `get_sup_prot_ops`. The kernel 6.1 target core calls this function at each login without a NULL check.
+- **openibd: unload the NFS-over-RDMA modules before `rdma_cm`** ([patch](patches/mlnx-ofed-kernel-4.9-7.1.0.0/pre-configure/0014-openibd-unload-NFS-over-RDMA-modules-before-rdma_cm.patch)).
+  Debian rdma-core loads `rpcrdma` automatically. `openibd` did not unload it, so it could not unload `rdma_cm`.
+  Then `mlnxofedinstall --force` stopped with an error. The emulator test found this problem.
+  The patch unloads `rpcrdma`, `xprtrdma` and `svcrdma` first. If one of these modules is in use, `openibd` stops with a message, as before.
 - **DKMS: build only the mlx4 driver stack** ([patch](patches/mlnx-ofed-kernel-4.9-7.1.0.0/pre-configure/0007-dkms-default-to-the-mlx4-stack-only-no-mlx5-mlxfw.patch)).
   The mlx5 driver is not ported. If mlx5 is in the default module set, each DKMS build fails.
 

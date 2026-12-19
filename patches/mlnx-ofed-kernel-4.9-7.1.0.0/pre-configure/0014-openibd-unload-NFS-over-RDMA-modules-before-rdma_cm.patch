@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: asdf57 <53836417+asdf57@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 12:54:14 -0500
+Subject: [PATCH] openibd: unload NFS-over-RDMA modules before rdma_cm
+
+rdma-core loads rpcrdma (NFS over RDMA). openibd did not have it in
+UNLOAD_MODULES, so 'openibd stop/restart' failed with
+'rmmod: ERROR: Module rdma_cm is in use by: rpcrdma', and
+mlnxofedinstall --force exited 1 (srptools post-install) on a system
+with the in-tree RDMA stack loaded. Unload rpcrdma, xprtrdma and
+svcrdma first, in both copies of the script (ofed_scripts/openibd and
+the mlnx-ofed-kernel-utils.openibd.init that the Debian package installs). Modules that are not loaded are skipped; a module that
+is in use still stops openibd with its existing message.
+---
+ ofed_scripts/mlnx-ofed-kernel-utils.openibd.init | 3 +++
+ ofed_scripts/openibd                             | 3 +++
+ 2 files changed, 6 insertions(+)
+
+diff --git a/ofed_scripts/mlnx-ofed-kernel-utils.openibd.init b/ofed_scripts/mlnx-ofed-kernel-utils.openibd.init
+index a83447b..cb86264 100755
+--- a/ofed_scripts/mlnx-ofed-kernel-utils.openibd.init
++++ b/ofed_scripts/mlnx-ofed-kernel-utils.openibd.init
+@@ -365,6 +365,9 @@ UNLOAD_MODULES="ib_mthca mlx5_fpga_tools mlx5_ib mlx5_core mlx4_ib ib_ipath ipat
+ UNLOAD_MODULES="$UNLOAD_MODULES ib_qib auxiliary"
+ UNLOAD_MODULES="$UNLOAD_MODULES eth_ipoib ib_ipoib mlx4_vnic ib_madeye ib_rds hns_roce"
+ UNLOAD_MODULES="$UNLOAD_MODULES rds_rdma rds_tcp rds ib_ucm kdapl ib_srp_target scsi_target ib_srp ib_iser ib_sdp"
++# NFS over RDMA holds rdma_cm, and rdma-core loads it automatically. unload() skips modules
++# that are not loaded; the in-use check in stop() still stops first if one of them is busy.
++UNLOAD_MODULES="$UNLOAD_MODULES rpcrdma xprtrdma svcrdma"
+ UNLOAD_MODULES="$UNLOAD_MODULES rdma_ucm rdma_cm iw_cm ib_cm ib_local_sa findex"
+ UNLOAD_MODULES="$UNLOAD_MODULES mlx5_vdpa"
+ UNLOAD_MODULES="$UNLOAD_MODULES ib_sa ib_uverbs ib_umad ib_mad ib_core ib_addr ib_netlink rdma_rxe mlxfw vfio_mdev"
+diff --git a/ofed_scripts/openibd b/ofed_scripts/openibd
+index cd2fd00..dd2ca73 100755
+--- a/ofed_scripts/openibd
++++ b/ofed_scripts/openibd
+@@ -355,6 +355,9 @@ UNLOAD_MODULES="ib_mthca mlx5_fpga_tools mlx5_ib mlx5_core mlx4_ib ib_ipath ipat
+ UNLOAD_MODULES="$UNLOAD_MODULES ib_qib auxiliary"
+ UNLOAD_MODULES="$UNLOAD_MODULES eth_ipoib ib_ipoib mlx4_vnic ib_madeye ib_rds hns_roce"
+ UNLOAD_MODULES="$UNLOAD_MODULES rds_rdma rds_tcp rds ib_ucm kdapl ib_srp_target scsi_target ib_srp ib_iser ib_sdp"
++# NFS over RDMA holds rdma_cm, and rdma-core loads it automatically. unload() skips modules
++# that are not loaded; the in-use check in stop() still stops first if one of them is busy.
++UNLOAD_MODULES="$UNLOAD_MODULES rpcrdma xprtrdma svcrdma"
+ UNLOAD_MODULES="$UNLOAD_MODULES rdma_ucm rdma_cm iw_cm ib_cm ib_local_sa findex"
+ UNLOAD_MODULES="$UNLOAD_MODULES mlx5_vdpa"
+ UNLOAD_MODULES="$UNLOAD_MODULES ib_sa ib_uverbs ib_umad ib_mad ib_core ib_addr ib_netlink rdma_rxe mlxfw vfio_mdev"
+-- 
+2.56.1
+
