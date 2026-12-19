@@ -1,31 +1,70 @@
 #!/bin/bash
-# Make a bookworm MLNX_OFED 4.9 bundle: the stock debian10 bundle with every package found in
-# <patched-debs-dir> swapped in (by package name), plus patches/installer/*.patch.
-# mlnxofedinstall finds packages by file name in DEBS/<set>/ and installs them with dpkg -i,
-# so a file swap is enough.
-# Usage: make-bundle.sh <stock-bundle.tgz> <patched-debs-dir> <out-dir>
+#
+# Make a bookworm MLNX_OFED 4.9 bundle: the stock debian10 bundle, with each
+# package found in <patched-debs-dir> put in place of the stock one (by
+# package name), and with patches/installer/*.patch applied. mlnxofedinstall
+# finds packages by file name in DEBS/<set>/ and installs them with dpkg -i,
+# so it is sufficient to replace the files.
+#
+# Usage:
+#   make-bundle.sh <stock-bundle.tgz> <patched-debs-dir> <out-dir>
+#
+# Outputs:
+#   <out-dir>/MLNX_OFED_LINUX-4.9-7.1.0.0-bookworm-x86_64/
+#
+
 set -euo pipefail
-tgz=$(realpath "$1"); debs=$(realpath "$2"); out=$(realpath -m "$3")
-here=$(dirname "$(realpath "$0")")
-name=MLNX_OFED_LINUX-4.9-7.1.0.0-bookworm-x86_64
-mkdir -p "$out"; rm -rf "${out:?}/$name"
-tmp=$(mktemp -d -p "$out")
-tar -xzf "$tgz" -C "$tmp"
-mv "$tmp"/MLNX_OFED_LINUX-* "$out/$name"; rmdir "$tmp"
-cd "$out/$name"
-for deb in "$debs"/*.deb; do
-  pkg=$(dpkg-deb -f "$deb" Package)
-  for set in COMMON MLNX_LIBS UPSTREAM_LIBS; do
-    if ls DEBS/$set/${pkg}_*.deb >/dev/null 2>&1; then
-      rm -f DEBS/$set/${pkg}_*.deb
-      cp "$deb" DEBS/$set/
-    fi
-  done
-  echo "swapped $pkg"
-done
-for p in "$here"/../patches/installer/*.patch; do
-  patch -p1 --no-backup-if-mismatch < "$p"
-done
-# Built-in installer switch: accept the running distro (the debian12 tweaks live in the patches).
-echo skip-distro-check > distro
-echo "bundle at $out/$name"
+
+stock_tgz=$(realpath "$1")
+debs_dir=$(realpath "$2")
+out_dir=$(realpath -m "$3")
+script_dir=$(dirname "$(realpath "$0")")
+BUNDLE=MLNX_OFED_LINUX-4.9-7.1.0.0-bookworm-x86_64
+bundle_dir=$out_dir/$BUNDLE
+
+# Unpack the stock bundle into <out-dir>/$BUNDLE.
+unpack_stock_bundle() {
+    local tmp_dir
+    mkdir -p "$out_dir"
+    rm -rf "${bundle_dir:?}"
+    tmp_dir=$(mktemp -d -p "$out_dir")
+    tar -xzf "$stock_tgz" -C "$tmp_dir"
+    mv "$tmp_dir"/MLNX_OFED_LINUX-* "$bundle_dir"
+    rmdir "$tmp_dir"
+}
+
+# Succeed if at least one file matches the glob pattern $1.
+any_file_matches() {
+    compgen -G "$1" >/dev/null
+}
+
+# In each package set that has the package, put each patched deb in place of the stock one.
+replace_debs() {
+    local deb package package_set
+    for deb in "$debs_dir"/*.deb; do
+        package=$(dpkg-deb -f "$deb" Package)
+        for package_set in COMMON MLNX_LIBS UPSTREAM_LIBS; do
+            if any_file_matches "DEBS/$package_set/${package}_*.deb"; then
+                rm -f "DEBS/$package_set/$package"_*.deb
+                cp "$deb" "DEBS/$package_set/"
+            fi
+        done
+        echo "swapped $package"
+    done
+}
+
+# Apply the installer patches.
+patch_installer() {
+    local patch_file
+    for patch_file in "$script_dir"/../patches/installer/*.patch; do
+        patch -p1 --no-backup-if-mismatch <"$patch_file"
+    done
+}
+
+unpack_stock_bundle
+cd "$bundle_dir"
+replace_debs
+patch_installer
+# Built-in installer switch: accept the running distribution (the patches have the debian12 changes).
+echo skip-distro-check >distro
+echo "bundle at $bundle_dir"

@@ -1,0 +1,8 @@
+root = true
+
+# shfmt reads these: shfmt -i 4 -ci -bn
+[*.sh]
+indent_style = space
+indent_size = 4
+switch_case_indent = true
+binary_next_line = true
