@@ -20,6 +20,16 @@ The target kernel is the Debian 12 stock kernel 6.1.0-59-amd64 (package version 
    - `firmware-nic-*.deb`, if you supplied one.
    - `SHA256SUMS`: the checksums of the output files.
 
+## Check the scripts
+
+`lint.sh` checks all the shell scripts in the repository. It uses Docker.
+
+1. Run `./lint.sh`.
+2. Make sure that the last line is `==> no problems`.
+   If it is not, correct the problems that `shfmt` and `shellcheck` show.
+
+The `shfmt` settings are in `.editorconfig`.
+
 ## Install on a node
 
 The node must use Debian 12 with the stock kernel 6.1.0-59-amd64.
