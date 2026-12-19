@@ -1,0 +1,93 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: asdf57 <53836417+asdf57@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 20:40:02 -0500
+Subject: [PATCH] rshim: build on 6.1 (termios helpers, INIT_C_CC)
+
+6.1 no longer exposes kernel_termios_to_user_termios_1(),
+user_termios_to_kernel_termios_1() or INIT_C_CC to modules. Convert
+between struct termios and struct ktermios locally and fall back to the
+asm-generic INIT_C_CC.
+---
+ rshim.c | 50 ++++++++++++++++++++++++++++++++++++++------------
+ 1 file changed, 38 insertions(+), 12 deletions(-)
+
+diff --git a/rshim.c b/rshim.c
+index 6c97d5a..7e47b64 100644
+--- a/rshim.c
++++ b/rshim.c
+@@ -177,6 +177,42 @@ EXPORT_SYMBOL(rshim_boot_timeout);
+ #define TMFIFO_MAX_SYNC_WORDS            (1536 / 8)
+ 
+ /* Terminal characteristics for newly created consoles. */
++/* 6.1 moved INIT_C_CC and the termios conversion helpers out of reach of modules. */
++#ifndef INIT_C_CC
++#define INIT_C_CC "\003\034\177\025\004\0\1\0\021\023\032\0\022\017\027\026\0"
++#endif
++
++static int rshim_ktermios_to_user(struct termios __user *u,
++				  const struct ktermios *k)
++{
++	struct termios t;
++
++	memset(&t, 0, sizeof(t));
++	t.c_iflag = k->c_iflag;
++	t.c_oflag = k->c_oflag;
++	t.c_cflag = k->c_cflag;
++	t.c_lflag = k->c_lflag;
++	t.c_line = k->c_line;
++	memcpy(t.c_cc, k->c_cc, min(sizeof(t.c_cc), sizeof(k->c_cc)));
++	return copy_to_user(u, &t, sizeof(t)) ? -EFAULT : 0;
++}
++
++static int rshim_user_to_ktermios(struct ktermios *k,
++				  const struct termios __user *u)
++{
++	struct termios t;
++
++	if (copy_from_user(&t, u, sizeof(t)))
++		return -EFAULT;
++	k->c_iflag = t.c_iflag;
++	k->c_oflag = t.c_oflag;
++	k->c_cflag = t.c_cflag;
++	k->c_lflag = t.c_lflag;
++	k->c_line = t.c_line;
++	memcpy(k->c_cc, t.c_cc, min(sizeof(t.c_cc), sizeof(k->c_cc)));
++	return 0;
++}
++
+ #if LINUX_VERSION_CODE < KERNEL_VERSION(2, 6, 20)
+ static struct termios init_console_termios = {
+ #else
+@@ -1968,13 +2004,8 @@ static long rshim_console_unlocked_ioctl(struct file *file, unsigned int
+ 
+ 	switch (cmd) {
+ 	case TCGETS: {
+-#ifdef TCGETS2
+-		if (kernel_termios_to_user_termios_1(
+-			(struct termios __user *)arg, &bd->cons_termios))
+-#else
+-		if (kernel_termios_to_user_termios(
++		if (rshim_ktermios_to_user(
+ 			(struct termios __user *)arg, &bd->cons_termios))
+-#endif
+ 			retval = -EFAULT;
+ 		break;
+ 	}
+@@ -1982,13 +2013,8 @@ static long rshim_console_unlocked_ioctl(struct file *file, unsigned int
+ 	case TCSETS:
+ 	case TCSETSW:
+ 	case TCSETSF: {
+-#ifdef TCGETS2
+-		if (user_termios_to_kernel_termios_1(
+-			&bd->cons_termios, (struct termios __user *)arg))
+-#else
+-		if (user_termios_to_kernel_termios(
++		if (rshim_user_to_ktermios(
+ 			&bd->cons_termios, (struct termios __user *)arg))
+-#endif
+ 			retval = -EFAULT;
+ 		break;
+ 	}
+-- 
+2.56.1
+

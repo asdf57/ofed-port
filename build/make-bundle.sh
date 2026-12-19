@@ -1,8 +1,8 @@
 #!/bin/bash
-# Make a bookworm MLNX_OFED 4.9 bundle: the stock debian10 bundle with our patched
-# mlnx-ofed-kernel-{dkms,utils} debs swapped in. mlnxofedinstall finds packages by file
-# name in DEBS/<set>/ and installs them with dpkg -i, so a file swap is enough.
-# Also swaps in mstflint rebuilt for OpenSSL 3 and applies patches/installer/*.patch.
+# Make a bookworm MLNX_OFED 4.9 bundle: the stock debian10 bundle with every package found in
+# <patched-debs-dir> swapped in (by package name), plus patches/installer/*.patch.
+# mlnxofedinstall finds packages by file name in DEBS/<set>/ and installs them with dpkg -i,
+# so a file swap is enough.
 # Usage: make-bundle.sh <stock-bundle.tgz> <patched-debs-dir> <out-dir>
 set -euo pipefail
 tgz=$(realpath "$1"); debs=$(realpath "$2"); out=$(realpath -m "$3")
@@ -13,12 +13,19 @@ tmp=$(mktemp -d -p "$out")
 tar -xzf "$tgz" -C "$tmp"
 mv "$tmp"/MLNX_OFED_LINUX-* "$out/$name"; rmdir "$tmp"
 cd "$out/$name"
-for set in COMMON MLNX_LIBS UPSTREAM_LIBS; do
-  rm -f DEBS/$set/mlnx-ofed-kernel-dkms_*.deb DEBS/$set/mlnx-ofed-kernel-utils_*.deb DEBS/$set/mstflint_*.deb
-  cp "$debs"/mlnx-ofed-kernel-dkms_*.deb "$debs"/mlnx-ofed-kernel-utils_*.deb "$debs"/mstflint_*.deb DEBS/$set/
+for deb in "$debs"/*.deb; do
+  pkg=$(dpkg-deb -f "$deb" Package)
+  for set in COMMON MLNX_LIBS UPSTREAM_LIBS; do
+    if ls DEBS/$set/${pkg}_*.deb >/dev/null 2>&1; then
+      rm -f DEBS/$set/${pkg}_*.deb
+      cp "$deb" DEBS/$set/
+    fi
+  done
+  echo "swapped $pkg"
 done
 for p in "$here"/../patches/installer/*.patch; do
   patch -p1 --no-backup-if-mismatch < "$p"
 done
-echo bookworm > distro
+# Built-in installer switch: accept the running distro (the debian12 tweaks live in the patches).
+echo skip-distro-check > distro
 echo "bundle at $out/$name"

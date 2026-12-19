@@ -1,0 +1,245 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: asdf57 <53836417+asdf57@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 20:40:02 -0500
+Subject: [PATCH] srp: build on 5.12+ and 6.1
+
+- makefile: LINUXINCLUDE via a make variable (as mlnx-ofed-kernel 0005)
+- scsi_done() (5.16) and scsi_cmd_to_rq() (5.15) through small helpers
+- shost_groups instead of shost_attrs when available (5.16); the SCSI
+  core then removes the attributes itself
+- QUEUE_FULL << 1 is SAM_STAT_TASK_SET_FULL (QUEUE_FULL removed in 5.14)
+- drop an unused private scsi_rescan_device() declaration that conflicts
+  with the kernel's
+---
+ ib_srp.c         | 72 ++++++++++++++++++++++++++++++++++++++++++------
+ makefile         | 29 ++++++++++---------
+ scsi/scsi_priv.h |  1 -
+ 3 files changed, 80 insertions(+), 22 deletions(-)
+
+diff --git a/ib_srp.c b/ib_srp.c
+index e19bba7..3072e4b 100644
+--- a/ib_srp.c
++++ b/ib_srp.c
+@@ -1140,6 +1140,25 @@ out:
+ 	return ret;
+ }
+ 
++/* 5.16 replaced scmnd->scsi_done() with scsi_done(); 5.15 added scsi_cmd_to_rq(). */
++static inline void srp_scsi_done(struct scsi_cmnd *scmnd)
++{
++#ifdef HAVE_SCSI_DONE
++	scsi_done(scmnd);
++#else
++	scmnd->scsi_done(scmnd);
++#endif
++}
++
++static inline struct request *srp_cmd_rq(struct scsi_cmnd *scmnd)
++{
++#ifdef HAVE_SCSI_CMD_TO_RQ
++	return scsi_cmd_to_rq(scmnd);
++#else
++	return srp_cmd_rq(scmnd);
++#endif
++}
++
+ /**
+  * srp_del_scsi_host_attr() - Remove attributes defined in the host template.
+  * @shost: SCSI host whose attributes to remove from sysfs.
+@@ -1149,10 +1168,12 @@ out:
+  */
+ static void srp_del_scsi_host_attr(struct Scsi_Host *shost)
+ {
++#ifndef HAVE_SCSI_HOST_TEMPLATE_SHOST_GROUPS
+ 	struct device_attribute **attr;
+ 
+ 	for (attr = shost->hostt->shost_attrs; attr && *attr; ++attr)
+ 		device_remove_file(&shost->shost_dev, *attr);
++#endif
+ }
+ 
+ static void srp_remove_target(struct srp_target_port *target)
+@@ -1407,7 +1428,7 @@ static void srp_finish_req(struct srp_rdma_ch *ch, struct srp_request *req,
+ 	if (scmnd) {
+ 		srp_free_req(ch, req, scmnd, 0);
+ 		scmnd->result = result;
+-		scmnd->scsi_done(scmnd);
++		srp_scsi_done(scmnd);
+ 	}
+ }
+ 
+@@ -2258,7 +2279,7 @@ static void srp_process_rsp(struct srp_rdma_ch *ch, struct srp_rsp *rsp)
+ 			     be32_to_cpu(rsp->req_lim_delta));
+ 
+ 		scmnd->host_scribble = NULL;
+-		scmnd->scsi_done(scmnd);
++		srp_scsi_done(scmnd);
+ 	}
+ }
+ 
+@@ -2503,8 +2524,8 @@ static int SRP_QUEUECOMMAND(struct Scsi_Host *shost, struct scsi_cmnd *scmnd)
+ 		goto err;
+ 
+ #ifdef HAVE_BLK_TAGS
+-	WARN_ON_ONCE(scmnd->request->tag < 0);
+-	tag = blk_mq_unique_tag(scmnd->request);
++	WARN_ON_ONCE(srp_cmd_rq(scmnd)->tag < 0);
++	tag = blk_mq_unique_tag(srp_cmd_rq(scmnd));
+ 	ch = &target->ch[blk_mq_unique_tag_to_hwq(tag)];
+ 	idx = blk_mq_unique_tag_to_tag(tag);
+ 	WARN_ONCE(idx >= target->req_ring_size, "%s: tag %#x: idx %d >= %d\n",
+@@ -2566,7 +2587,7 @@ static int SRP_QUEUECOMMAND(struct Scsi_Host *shost, struct scsi_cmnd *scmnd)
+ 		 * to reduce queue depth temporarily.
+ 		 */
+ 		scmnd->result = len == -ENOMEM ?
+-			DID_OK << 16 | QUEUE_FULL << 1 : DID_ERROR << 16;
++			DID_OK << 16 | SAM_STAT_TASK_SET_FULL : DID_ERROR << 16;
+ 		goto err_iu;
+ 	}
+ 
+@@ -2609,7 +2630,7 @@ err_unlock:
+ #endif
+ err:
+ 	if (scmnd->result) {
+-		scmnd->scsi_done(scmnd);
++		srp_scsi_done(scmnd);
+ 		ret = 0;
+ 	} else {
+ 		ret = SCSI_MLQUEUE_HOST_BUSY;
+@@ -3213,7 +3234,7 @@ static int srp_abort(struct scsi_cmnd *scmnd)
+ 	if (!req)
+ 		return SUCCESS;
+ #ifdef HAVE_BLK_TAGS
+-	tag = blk_mq_unique_tag(scmnd->request);
++	tag = blk_mq_unique_tag(srp_cmd_rq(scmnd));
+ 	ch_idx = blk_mq_unique_tag_to_hwq(tag);
+ #else
+ 	tag = req->tag;
+@@ -3236,7 +3257,7 @@ static int srp_abort(struct scsi_cmnd *scmnd)
+ 	if (ret == SUCCESS) {
+ 		srp_free_req(ch, req, scmnd, 0);
+ 		scmnd->result = DID_ABORT << 16;
+-		scmnd->scsi_done(scmnd);
++		srp_scsi_done(scmnd);
+ 	}
+ 
+ 	return ret;
+@@ -3470,6 +3491,36 @@ static DEVICE_ATTR(tl_retry_count,  S_IRUGO, show_tl_retry_count,  NULL);
+ static DEVICE_ATTR(cmd_sg_entries,  S_IRUGO, show_cmd_sg_entries,  NULL);
+ static DEVICE_ATTR(allow_ext_sg,    S_IRUGO, show_allow_ext_sg,    NULL);
+ 
++#ifdef HAVE_SCSI_HOST_TEMPLATE_SHOST_GROUPS
++static struct attribute *srp_host_attr_list[] = {
++	&dev_attr_id_ext.attr,
++	&dev_attr_ioc_guid.attr,
++	&dev_attr_service_id.attr,
++	&dev_attr_pkey.attr,
++	&dev_attr_sgid.attr,
++	&dev_attr_dgid.attr,
++	&dev_attr_orig_dgid.attr,
++	&dev_attr_req_lim.attr,
++	&dev_attr_zero_req_lim.attr,
++	&dev_attr_local_ib_port.attr,
++	&dev_attr_local_ib_device.attr,
++	&dev_attr_ch_count.attr,
++	&dev_attr_comp_vector.attr,
++	&dev_attr_tl_retry_count.attr,
++	&dev_attr_cmd_sg_entries.attr,
++	&dev_attr_allow_ext_sg.attr,
++	NULL
++};
++
++static const struct attribute_group srp_host_attr_group = {
++	.attrs = srp_host_attr_list,
++};
++
++static const struct attribute_group *srp_host_groups[] = {
++	&srp_host_attr_group,
++	NULL
++};
++#else
+ static struct device_attribute *srp_host_attrs[] = {
+ 	&dev_attr_id_ext,
+ 	&dev_attr_ioc_guid,
+@@ -3489,6 +3540,7 @@ static struct device_attribute *srp_host_attrs[] = {
+ 	&dev_attr_allow_ext_sg,
+ 	NULL
+ };
++#endif
+ 
+ static struct scsi_host_template srp_template = {
+ 	.module				= THIS_MODULE,
+@@ -3520,7 +3572,11 @@ static struct scsi_host_template srp_template = {
+ #ifdef ENABLE_CLUSTERING
+ 	.use_clustering			= ENABLE_CLUSTERING,
+ #endif
++#ifdef HAVE_SCSI_HOST_TEMPLATE_SHOST_GROUPS
++	.shost_groups			= srp_host_groups,
++#else
+ 	.shost_attrs			= srp_host_attrs,
++#endif
+ #ifdef HAVE_SCSI_HOST_TEMPLATE_USE_HOST_WIDE_TAGS
+ 	.use_host_wide_tags		= 1,
+ #endif
+diff --git a/makefile b/makefile
+index 1e7294b..8c5b9d4 100755
+--- a/makefile
++++ b/makefile
+@@ -90,17 +90,9 @@ rpmmacros =\
+ 		   --define='_sourcedir $(rpmroot)'\
+ 		   --define='_specdir $(PWD)'
+ 
+-default: prep
+-ifneq ($(shell test -d $(OFA) && echo "true" || echo "" ),)
+-# compile with ofed driver
+-	make -C $(K_BUILD) O=$(K_OBJ) M=$(shell pwd) $(WITH_MAKE_PARAMS) \
+-		CONFIG_SCSI_SRP_ATTRS_STANDALONE=m \
+-		CONFIG_SCSI_SRP_ATTRS=m \
+-		CONFIG_INFINIBAND_SRP=m \
+-		CONFIG_INFINIBAND_SRP_DUMMY= \
+-		CONFIG_DTRACE= \
+-		CONFIG_CTF= \
+-		LINUXINCLUDE=' \
++# Kernel 5.12+ runs Makefile.modfinal with LINUXINCLUDE through the shell again,
++# so it must not carry literal backslash-newlines from the recipe.
++OFED_LINUXINCLUDE = \
+ 		$(EXTRA_CFLAGS) \
+ 		-include $(autoconf_h) \
+ 		$(KCONFIG_H) \
+@@ -121,8 +113,19 @@ ifneq ($(shell test -d $(OFA) && echo "true" || echo "" ),)
+ 		-Iinclude/generated/uapi \
+ 		$$(if $$(KBUILD_SRC),-Iinclude2 -I$$(srctree)/include) \
+ 		-I$$(srctree)/arch/$$(SRCARCH)/include \
+-		-Iarch/$$(SRCARCH)/include/generated \
+-		' \
++		-Iarch/$$(SRCARCH)/include/generated
++
++default: prep
++ifneq ($(shell test -d $(OFA) && echo "true" || echo "" ),)
++# compile with ofed driver
++	make -C $(K_BUILD) O=$(K_OBJ) M=$(shell pwd) $(WITH_MAKE_PARAMS) \
++		CONFIG_SCSI_SRP_ATTRS_STANDALONE=m \
++		CONFIG_SCSI_SRP_ATTRS=m \
++		CONFIG_INFINIBAND_SRP=m \
++		CONFIG_INFINIBAND_SRP_DUMMY= \
++		CONFIG_DTRACE= \
++		CONFIG_CTF= \
++		LINUXINCLUDE='$(OFED_LINUXINCLUDE)' \
+ 		KBUILD_EXTRA_SYMBOLS="$(OFA_SYMBOLS)" \
+ 		modulesymfile=$(SRC_DIR)/Module.symvers \
+ 		modules
+diff --git a/scsi/scsi_priv.h b/scsi/scsi_priv.h
+index 56a48ef..f2fb446 100644
+--- a/scsi/scsi_priv.h
++++ b/scsi/scsi_priv.h
+@@ -125,7 +125,6 @@ extern int scsi_complete_async_scans(void);
+ extern int scsi_scan_host_selected(struct Scsi_Host *, unsigned int,
+ 				   unsigned int, u64, enum scsi_scan_mode);
+ extern void scsi_forget_host(struct Scsi_Host *);
+-extern void scsi_rescan_device(struct device *);
+ 
+ /* scsi_sysctl.c */
+ #ifdef CONFIG_SYSCTL
+-- 
+2.56.1
+

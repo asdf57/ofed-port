@@ -1,0 +1,18 @@
+--- a/mlnxofedinstall	2026-12-18 20:40:44.483175334 -0500
++++ b/mlnxofedinstall	2026-12-18 20:40:44.498944968 -0500
+@@ -84,7 +84,14 @@
+ my $with_libdisni = 0;
+ my $print_available = 0;
+ my $force = 0;
+-my %disabled_packages;
++# This bundle's kernel modules are ported to the kernels it targets (5.15, Debian 12's 6.1)
++# except these, which are off by default: NVMe-oF is not ported; the debian10 bundle
++# ships no nfsrdma or rdma-rxe packages.
++my %disabled_packages = (
++	"mlnx-nvme-dkms" => 1,
++	"mlnx-nfsrdma-dkms" => 1,
++	"mlnx-rdma-rxe-dkms" => 1,
++);
+ my %force_enable_packages;
+ my %packages_deps = ();
+ my %modules_deps = ();

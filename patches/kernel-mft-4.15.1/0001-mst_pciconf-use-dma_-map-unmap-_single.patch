@@ -1,0 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: asdf57 <53836417+asdf57@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 20:40:01 -0500
+Subject: [PATCH] mst_pciconf: use dma_{map,unmap}_single()
+
+pci_{map,unmap}_single() (pci-dma-compat) were removed in 5.18; the
+generic DMA API exists on every supported kernel.
+---
+ mst_pciconf.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/mst_pciconf.c b/mst_pciconf.c
+index 5abeb65..5ab9cdc 100644
+--- a/mst_pciconf.c
++++ b/mst_pciconf.c
+@@ -569,7 +569,7 @@ static void init_dma(struct dev_data* dev)
+         }
+         dev->dma_props[MST_DMA_ICMD].mem_size = DMA_MBOX_SIZE;
+         memset(dev->dma_props[MST_DMA_ICMD].mem_pa, 0, DMA_MBOX_SIZE);
+-        dev->dma_props[MST_DMA_ICMD].dma_map = pci_map_single(dev->pci_dev, dev->dma_props[MST_DMA_ICMD].mem_pa, DMA_MBOX_SIZE, DMA_BIDIRECTIONAL);
++        dev->dma_props[MST_DMA_ICMD].dma_map = dma_map_single(&dev->pci_dev->dev, dev->dma_props[MST_DMA_ICMD].mem_pa, DMA_MBOX_SIZE, DMA_BIDIRECTIONAL);
+         if (!dev->dma_props[MST_DMA_ICMD].dma_map) {
+             kfree(dev->dma_props[MST_DMA_ICMD].mem_pa);
+             dev->dma_props[MST_DMA_ICMD].mem_pa = 0;
+@@ -585,7 +585,7 @@ static void close_dma(struct dev_data* dev)
+     int i = 0;
+     for (i = 0; i < MST_DMA_END; i++) {
+         if (dev->dma_props[i].mem_pa) {
+-            pci_unmap_single(dev->pci_dev, dev->dma_props[i].dma_map, DMA_MBOX_SIZE, DMA_BIDIRECTIONAL);
++            dma_unmap_single(&dev->pci_dev->dev, dev->dma_props[i].dma_map, DMA_MBOX_SIZE, DMA_BIDIRECTIONAL);
+             kfree(dev->dma_props[i].mem_pa);
+             dev->dma_props[i].mem_pa = NULL;
+         }
+-- 
+2.56.1
+

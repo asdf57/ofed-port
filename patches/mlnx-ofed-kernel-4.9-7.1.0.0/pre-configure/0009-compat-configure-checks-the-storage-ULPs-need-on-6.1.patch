@@ -1,0 +1,137 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: asdf57 <53836417+asdf57@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 20:39:40 -0500
+Subject: [PATCH] compat: configure checks the storage ULPs need on 6.1
+
+iser, isert and srp are built against this package's compat/config.h.
+- BLK_EH_DONE check also includes blk-mq.h (moved there in 5.16)
+- HAVE_SCSI_CMD_TO_RQ (5.15), HAVE_SCSI_DONE (5.16),
+  HAVE_SCSI_HOST_TEMPLATE_SHOST_GROUPS (5.16)
+- HAVE_ISCSIT_CMD: 5.18 renamed the iSCSI target's iscsi_cmd/iscsi_conn
+- the login/local_sockaddr checks also match struct iscsit_conn
+---
+ compat/config/rdma.m4 | 101 ++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 101 insertions(+)
+
+diff --git a/compat/config/rdma.m4 b/compat/config/rdma.m4
+index 965ae31..7fa0c08 100644
+--- a/compat/config/rdma.m4
++++ b/compat/config/rdma.m4
+@@ -9877,6 +9877,106 @@ AC_DEFUN([LINUX_CONFIG_COMPAT],
+ 		AC_MSG_RESULT(no)
+ 	])
+ 
++	AC_MSG_CHECKING([if iscsi_target_core.h has struct iscsit_conn with login_sockaddr])
++	MLNX_BG_LB_LINUX_TRY_COMPILE([
++		#include <target/iscsi/iscsi_target_core.h>
++	],[
++		struct iscsit_conn c = {
++			.login_sockaddr = {0},
++		};
++		(void)c;
++
++		return 0;
++	],[
++		AC_MSG_RESULT(yes)
++		MLNX_AC_DEFINE(HAVE_ISCSI_CONN_LOGIN_SOCKADDR, 1,
++			  [iscsi_conn has member login_sockaddr])
++	],[
++		AC_MSG_RESULT(no)
++	])
++
++	AC_MSG_CHECKING([if iscsi_target_core.h has struct iscsit_conn with local_sockaddr])
++	MLNX_BG_LB_LINUX_TRY_COMPILE([
++		#include <target/iscsi/iscsi_target_core.h>
++	],[
++		struct iscsit_conn c = {
++			.local_sockaddr = {0},
++		};
++		(void)c;
++
++		return 0;
++	],[
++		AC_MSG_RESULT(yes)
++		MLNX_AC_DEFINE(HAVE_ISCSI_CONN_LOCAL_SOCKADDR, 1,
++			  [iscsi_conn has members local_sockaddr])
++	],[
++		AC_MSG_RESULT(no)
++	])
++
++	AC_MSG_CHECKING([if iscsi_target_core.h has struct iscsit_cmd])
++	MLNX_BG_LB_LINUX_TRY_COMPILE([
++		#include <target/iscsi/iscsi_target_core.h>
++	],[
++		struct iscsit_cmd *c = NULL;
++		(void)c;
++
++		return 0;
++	],[
++		AC_MSG_RESULT(yes)
++		MLNX_AC_DEFINE(HAVE_ISCSIT_CMD, 1,
++			  [iSCSI target structs are named iscsit_cmd/iscsit_conn (5.18+)])
++	],[
++		AC_MSG_RESULT(no)
++	])
++
++	AC_MSG_CHECKING([if scsi_cmnd.h has scsi_cmd_to_rq])
++	MLNX_BG_LB_LINUX_TRY_COMPILE([
++		#include <scsi/scsi_cmnd.h>
++	],[
++		scsi_cmd_to_rq(NULL);
++
++		return 0;
++	],[
++		AC_MSG_RESULT(yes)
++		MLNX_AC_DEFINE(HAVE_SCSI_CMD_TO_RQ, 1,
++			  [scsi_cmd_to_rq is defined])
++	],[
++		AC_MSG_RESULT(no)
++	])
++
++	AC_MSG_CHECKING([if scsi_cmnd.h has scsi_done()])
++	MLNX_BG_LB_LINUX_TRY_COMPILE([
++		#include <scsi/scsi_cmnd.h>
++	],[
++		scsi_done(NULL);
++
++		return 0;
++	],[
++		AC_MSG_RESULT(yes)
++		MLNX_AC_DEFINE(HAVE_SCSI_DONE, 1,
++			  [scsi_done() is defined (5.16+)])
++	],[
++		AC_MSG_RESULT(no)
++	])
++
++	AC_MSG_CHECKING([if struct scsi_host_template has shost_groups])
++	MLNX_BG_LB_LINUX_TRY_COMPILE([
++		#include <scsi/scsi_host.h>
++	],[
++		struct scsi_host_template t = {
++			.shost_groups = NULL,
++		};
++		(void)t;
++
++		return 0;
++	],[
++		AC_MSG_RESULT(yes)
++		MLNX_AC_DEFINE(HAVE_SCSI_HOST_TEMPLATE_SHOST_GROUPS, 1,
++			  [scsi_host_template has shost_groups])
++	],[
++		AC_MSG_RESULT(no)
++	])
++
+ 	AC_MSG_CHECKING([if blk_queue_virt_boundary exist])
+ 	MLNX_BG_LB_LINUX_TRY_COMPILE([
+ 		#include <linux/blkdev.h>
+@@ -13637,6 +13737,7 @@ AC_DEFUN([LINUX_CONFIG_COMPAT],
+ 	AC_MSG_CHECKING([if linux/blkdev.h has BLK_EH_DONE])
+ 	MLNX_BG_LB_LINUX_TRY_COMPILE([
+ 		#include <linux/blkdev.h>
++		#include <linux/blk-mq.h>
+ 	],[
+ 		int x = BLK_EH_DONE;
+ 
+-- 
+2.56.1
+

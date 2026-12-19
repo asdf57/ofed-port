@@ -1,0 +1,76 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: asdf57 <53836417+asdf57@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 20:40:02 -0500
+Subject: [PATCH] isert: build on 5.12+ and 6.1
+
+- makefile: LINUXINCLUDE via a make variable (as mlnx-ofed-kernel 0005)
+- 5.18 renamed struct iscsi_cmd/iscsi_conn to iscsit_cmd/iscsit_conn;
+  map the old names when HAVE_ISCSIT_CMD
+---
+ ib_isert.h |  6 ++++++
+ makefile   | 25 ++++++++++++++-----------
+ 2 files changed, 20 insertions(+), 11 deletions(-)
+
+diff --git a/ib_isert.h b/ib_isert.h
+index a24c3ce..4a9964a 100644
+--- a/ib_isert.h
++++ b/ib_isert.h
+@@ -7,6 +7,12 @@
+ #include <rdma/rw.h>
+ #include <scsi/iser.h>
+ 
++/* 5.18 renamed the iSCSI target's struct iscsi_cmd/iscsi_conn to iscsit_*. */
++#ifdef HAVE_ISCSIT_CMD
++#define iscsi_cmd iscsit_cmd
++#define iscsi_conn iscsit_conn
++#endif
++
+ 
+ #define DRV_NAME	"isert"
+ #define PFX		DRV_NAME ": "
+diff --git a/makefile b/makefile
+index 2cc5b20..6d16d77 100755
+--- a/makefile
++++ b/makefile
+@@ -83,15 +83,9 @@ rpmmacros =\
+ 		   --define='_sourcedir $(rpmroot)'\
+ 		   --define='_specdir $(PWD)'
+ 
+-default:
+-ifneq ($(shell test -d $(OFA) && echo "true" || echo "" ),)
+-# compile with ofed driver
+-	make -C $(K_BUILD) O=$(K_OBJ) M=$(shell pwd) $(WITH_MAKE_PARAMS) \
+-		CONFIG_INFINIBAND_ISERT=m \
+-		CONFIG_INFINIBAND_ISERT_DUMMY= \
+-		CONFIG_DTRACE= \
+-		CONFIG_CTF= \
+-		LINUXINCLUDE=' \
++# Kernel 5.12+ runs Makefile.modfinal with LINUXINCLUDE through the shell again,
++# so it must not carry literal backslash-newlines from the recipe.
++OFED_LINUXINCLUDE = \
+ 		$(EXTRA_CFLAGS) \
+ 		-include $(autoconf_h) \
+ 		$(KCONFIG_H) \
+@@ -111,8 +105,17 @@ ifneq ($(shell test -d $(OFA) && echo "true" || echo "" ),)
+ 		-Iinclude/generated/uapi \
+ 		$$(if $$(KBUILD_SRC),-Iinclude2 -I$$(srctree)/include) \
+ 		-I$$(srctree)/arch/$$(SRCARCH)/include \
+-		-Iarch/$$(SRCARCH)/include/generated \
+-		' \
++		-Iarch/$$(SRCARCH)/include/generated
++
++default:
++ifneq ($(shell test -d $(OFA) && echo "true" || echo "" ),)
++# compile with ofed driver
++	make -C $(K_BUILD) O=$(K_OBJ) M=$(shell pwd) $(WITH_MAKE_PARAMS) \
++		CONFIG_INFINIBAND_ISERT=m \
++		CONFIG_INFINIBAND_ISERT_DUMMY= \
++		CONFIG_DTRACE= \
++		CONFIG_CTF= \
++		LINUXINCLUDE='$(OFED_LINUXINCLUDE)' \
+ 		KBUILD_EXTRA_SYMBOLS="$(OFA_SYMBOLS)" \
+ 		modulesymfile=$(SRC_DIR)/Module.symvers \
+ 		modules
+-- 
+2.56.1
+

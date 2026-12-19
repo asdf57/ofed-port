@@ -1,0 +1,13 @@
+--- a/mlnxofedinstall	2026-12-18 20:41:46.877498733 -0500
++++ b/mlnxofedinstall	2026-12-18 20:41:47.000499825 -0500
+@@ -101,7 +101,9 @@
+ my $dkms_flag_given = 0;
+ my $with_nvme = 0;
+ my $with_nfsrdma = 0;
+-my $use_upstream_libs = 0;
++# Bookworm: default to the rdma-core based userspace (UPSTREAM_LIBS). The legacy MLNX_LIBS set
++# would mix OFED's libmlx4 (rdmav2) with bookworm's rdma-core 44 libibverbs. --mlnx-libs overrides.
++my $use_upstream_libs = 1;
+ my $with_ovs_dpdk = 0;
+ 
+ # list of scripts to run for each package
