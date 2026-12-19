@@ -1,143 +1,94 @@
-# mlx4 emulator test suite
+# Test suite with an emulated ConnectX-3 Pro
 
-This suite tests the mlx4 driver on the Debian 12 kernel 6.1.0-59-amd64 (package 6.1.195-1).
-It uses an emulated ConnectX-3 Pro card. The card is a QEMU device model (`mlx4-cx3pro`, in tests/mlx4emu/).
+This suite tests the mlx4 driver without a real card.
+A QEMU device model emulates a ConnectX-3 Pro card.
+The suite starts a Debian 12 virtual machine with the kernel 6.1.0-59-amd64.
+The real driver then operates the emulated card.
+
 The suite tests two drivers:
-- the in-tree mlx4 driver of the kernel (the baseline),
-- the OFED 4.9 driver. The suite installs it from our ISO with DKMS.
 
-The design is in [DESIGN.md](DESIGN.md).
+- The kernel mlx4 driver. This driver operates correctly on real cards.
+  If a test fails with this driver, the emulator has a problem.
+- The OFED 4.9 driver from the ISO of this repository.
 
-## Files
-| Path | Content |
-|---|---|
-| guest/make-image.sh | Builds the guest base image work/tests/base.qcow2. Do this one time. |
-| guest/provision.sh | Runs in the guest during the image build. |
-| run.sh | Starts a VM from a temporary overlay, runs the cases, and writes TAP. |
-| lib/common.sh | SSH and SCP to the guest, wait for SSH, reboot, QMP, TAP helpers, kernel log scanner, peer namespace. |
-| lib/vm.sh | QEMU launcher (container or host), VM lock, network topology. |
-| lib/checks.sh | The T05 network checks. Other cases use them again after each disruptive step. |
-| lib/guest-lib.sh | Functions for the check scripts in the guest (assertions, bonding state, peer namespace, module reload). run.sh installs it as /usr/local/lib/mlx4test/guest-lib.sh. |
-| lib/qmp.py | Small QMP client. Example: `python3 lib/qmp.py SOCK set_link '{"name":"p0","up":false}'` |
-| lib/dmesg-allow.txt | Allowlist for the kernel log scanner. One extended regex for each line. |
-| lib/node-mlx4_core.conf | The /etc/modprobe.d/mlx4_core.conf of the node. |
-| cases/T01..T11 | One executable for each case. Each case writes TAP. It exits non-zero if a check fails. |
+The details are in [REFERENCE.md](REFERENCE.md) and [mlx4emu/README.md](mlx4emu/README.md).
 
-## Write a check
-A case is a bash script on the host. Each check sends a guest script on stdin; it runs as root in the guest,
-after lib/guest-lib.sh:
+## Prepare the suite
 
-    gcheck "eno1 has carrier" <<'EOF'
-    expect_eq "$(sysfs_net eno1 carrier)" 1 "eno1 carrier"
-    EOF
+Do these steps one time.
 
-Give host values as NAME=VALUE arguments: `gcheck "..." BDF="$bdf" <<'EOF'`. The check passes when the script
-exits 0. Its output is the diagnostic when it fails.
+1. Make sure that Docker and KVM (`/dev/kvm`) are available.
+2. Build QEMU with the emulated card:
 
-Lint (the repository rules for shell code):
+        docker build -t mlx4emu-qemu -f tests/Dockerfile.qemu tests
+        tests/mlx4emu/build-qemu.sh
 
-    docker run --rm -u $(id -u):$(id -g) -v "$PWD":/mnt -w /mnt mvdan/shfmt:v3.10.0 -i 4 -ci -bn -l -d tests/run.sh tests/lib/*.sh tests/guest/*.sh tests/cases/*
-    docker run --rm -v "$PWD":/mnt -w /mnt koalaman/shellcheck:v0.10.0 tests/run.sh tests/lib/*.sh tests/guest/*.sh tests/cases/*
+3. Build the guest image. This step takes approximately 3 minutes:
 
-tests/.shellcheckrc lets shellcheck follow the sourced libraries.
+        tests/guest/make-image.sh
 
-## Build the guest image
-Run this command one time. It takes approximately 3 minutes.
-
-    tests/guest/make-image.sh            # --force: build again. --bond-mode MODE: default active-backup.
-
-The script makes an overlay on work/vm/debian-12-genericcloud-amd64.qcow2. It does not change that file.
-The image has:
-- The user `lab` with sudo and no password. The SSH key is work/tests/id_ed25519.
-- One kernel only: linux-image-6.1.0-59-amd64 and its headers, version 6.1.195-1. The metapackages are on hold at
-  6.1.195-1. The script removes the cloud kernel. If bookworm-security does not have 6.1.195-1 any more, the script
-  adds the snapshot.debian.org archive 20261219T001800Z.
-- gcc, make, dkms, ifenslave, ifupdown, iproute2, ethtool, rdma-core, ibverbs-utils, infiniband-diags, pciutils, tcpdump.
-- A serial console (console=ttyS0,115200) and a persistent journal. The apt timers and unattended-upgrades are off.
-
-Network configuration. The genericcloud image uses netplan and systemd-networkd for its first NIC. It does not
-have ifupdown. The script changes this:
-- It removes the netplan and cloud-init network configuration. It disables cloud-init after the first boot.
-- The management NIC (MAC 52:54:00:12:34:56) gets the name `mgmt0`. systemd-networkd gets its address with DHCP.
-  Thus SSH operates also when networking.service fails.
-- ifupdown (networking.service) starts bond0, as on the node. The file /etc/network/interfaces.d/bond0 has:
-  `bond0 inet static 192.168.77.10/24, bond-slaves eno1 eno1d1, bond-mode active-backup, bond-miimon 100, bond-primary eno1`.
-
-## Topology
-    mgmt0   virtio-net. User-mode network. hostfwd 127.0.0.1:<random port> -> guest port 22.
-    hub 1:  p0    --- card port 1 (eno1)     QMP set_link p0 on/off
-            p1    --- card port 2 (eno1d1)   QMP set_link p1 on/off
-            peer0 --- virtio-net 52:54:00:77:00:01. The cases move it into netns "peer" with 192.168.77.1/24.
-    card:   -device mlx4-cx3pro,netdev=p0,netdev1=p1,acpi-index=1   (udev gives the names eno1 and eno1d1)
-    --no-card: two virtio-net NICs replace the card on p0 and p1. acpi-index=1 gives eno1.
-               A .link file gives eno1d1 to MAC 52:54:00:77:00:12.
-
-Thus traffic from bond0 to 192.168.77.1 must go through the card.
-
-QEMU runs in the `mlx4emu-qemu` container (`--device /dev/kvm --network host -v <repo>:/r`). It uses
-work/qemu/qemu-11.1.3/build/qemu-system-x86_64 with -L pc-bios. `--qemu host` uses the QEMU of the host. That QEMU
-does not have the card device. The VM has q35, KVM, -cpu host, 2 vCPUs and 2048 MiB (set VM_MEM to change this).
-Each VM start gets the lock work/tests/vm.lock (flock). Thus only one VM runs at a time. A second run waits.
+4. Build the OFED ISO (`./build.sh`). The suite uses the files in `out/`.
 
 ## Run the suite
-    tests/run.sh --driver intree                  # baseline. It must pass when the emulator is correct.
-    tests/run.sh --driver ofed                    # installs the ISO one time (cache), then runs the cases and T01
-    tests/run.sh --driver ofed --reinstall        # installs again
-    tests/run.sh --driver ofed --iso out/other.iso    # an other bundle, e.g. one without backport 0307
-    tests/run.sh --cases 'T0[56]*'                # some cases only (glob on the case names)
-    tests/run.sh --no-card                        # tests the harness without the card (T05-T08 and T11 run)
-    tests/run.sh --no-card --simulate-missing-netdevs --cases 'T05*'   # there is no eno1/eno1d1. T05 must fail.
-    tests/run.sh --modprobe-conf tests/lib/node-mlx4_core.conf         # boot with the module options of the node
-    tests/run.sh --keep                           # the VM stays on. run.sh waits and keeps the lock. It shows the SSH command.
 
-OFED install (`--driver ofed`). run.sh starts a VM from work/tests/ofed-<card|nocard>.qcow2 (backing file
-base.qcow2). It copies the MFT archive and the ISO into the guest. Then it does the steps of the install procedure:
-`tar xzf mft…; ./install.sh`, then `mount -o ro,loop …iso /mnt/ofed; ./mlnxofedinstall --force`. Then it stops the VM.
-A stamp file (sha256 of the ISO and MFT, time of base.qcow2, topology) tells if run.sh can use the cache again.
-The install logs are in the guest in /var/log/mlx4test/ (T01 reads them) and in runs/<ts>/install/.
+1. Test the kernel driver first:
 
-## Results
-run.sh writes TAP 13 to stdout:
-- one line for each case. The TAP of the case is below it, with indent (subtest).
-- after each case, the line `<case>: kernel log clean`. It checks the kernel messages of the case, also across reboots.
-- with the card, the last line is `emulator: no unimplemented commands/registers`. It searches EMU_FAIL_RE in the
-  stderr of the emulator.
+        tests/run.sh --driver intree
 
-Exit status 0 means that all checks passed. When a check fails, run.sh shows the guest output as `#` lines.
-`# TODO` marks known gaps (no SR-IOV capability, RoCE datapath, in-tree limits). They do not make the run fail.
+2. Test the OFED driver:
 
-Artifacts are in work/tests/runs/<YYYYmmdd-HHMMSS>-<driver>[-nocard]/:
+        tests/run.sh --driver ofed
 
-    run.log  serial.log  qemu.stderr (emulator log)  qemu.sh (QEMU command line)  qmp.log
-    dmesg-boot.txt  dmesg.txt  journal.txt  journal-all-boots.txt  state.txt  lspci-vvv.txt
-    <case>/tap.txt  <case>/stderr.txt  <case>/kernel.log[.bad]  install/ (if the OFED install ran)
+   The first run installs the ISO. This step takes approximately 10 minutes.
+   The next runs use the installed copy again.
+3. Read the result. The last lines show the number of passed and failed checks.
 
-run.sh deletes the disk overlay at the end. Use --keep-disk to keep it.
+Some other examples:
 
-Kernel log scanner (dmesg_scan in lib/common.sh). A line fails the check if it has WARNING:, BUG:, Oops,
-Call Trace, unknown symbol, general protection, kernel panic, refcount_t: or list corruption. A line also fails
-if it has mlx4, mlx_compat, ib_core, rdma or bond0 together with fail, error, invalid, unable, illegal, legal range,
-unknown parameter or bad value (any case). The scanner ignores lines that agree with lib/dmesg-allow.txt. A case can
-add regexes for lines that it causes on purpose in $CASE_DIR/dmesg-allow.txt.
+| Command | Result |
+|---|---|
+| `tests/run.sh --cases 'T05*'` | Run only test T05. |
+| `tests/run.sh --driver ofed --reinstall` | Install the ISO again. |
+| `tests/run.sh --driver ofed --iso <file>` | Test a different ISO. |
+| `tests/run.sh --keep` | Keep the virtual machine on after the tests. |
 
-## Cases
-| Case | Checks | --no-card |
-|---|---|---|
-| T01 install | OFED only. MFT install.sh and mlnxofedinstall exit 0. ofed_info. All DKMS modules installed. Modules are in updates/dkms with the correct vermagic. **No incompatible-pointer-types or implicit-declaration warnings in the mlx4 and compat build log** (this warning class caused the missing netdevs). openibd enabled. | skip |
-| T02 probe | 15b3:1007 is bound to mlx4_core. mlx4_port1/2 = eth. devlink device and ports (eno1, eno1d1). Firmware version. MSI-X async and completion vectors. Completion interrupts occur with traffic. | skip |
-| T03 netdevs | eno1 and eno1d1 come from mlx4_en on the PF (exactly 2). dev_port 0/1. Distinct and valid MACs. bond0 MAC. Module file location and srcversion (in-tree: kernel/drivers, OFED: updates/dkms). Version string. | skip |
-| T04 ethtool | -i, link, -k, -c, -g, -l, -S, -T, -a, -P on the two ports. Set, read back and restore for -C (usecs, frames, adaptive), -K gro/rxvlan, -G, -L, -A. An unsupported -C parameter must fail. -p. bond0 is correct after the changes. | skip |
-| T05 node network | No failed units. networking.service is active and logs no failure. eno1 and eno1d1 have the correct driver. bond0 slaves are exactly eno1 and eno1d1, MII up. eno1 is active. Carrier and IP. Route through bond0. ping -c 5 goes through the active slave (tx counter). | yes |
-| T06 failover | set_link p0 off: eno1d1 becomes active, ping. p0 on: eno1 comes back (primary), failure count. p1 off/on. Continuous ping (10/s) loses less than 15 packets. Both ports off: no carrier. Both on: all T05 checks. | yes |
-| T07 VXLAN | VXLAN overlay vni 1, port 8472, between the root namespace (bond0) and the peer namespace. MTU 1450, ping, full-size packet with DF, fragmented packet, 1 MiB TCP. | yes |
-| T08 lifecycle | ifdown/ifup. Unload and load the mlx4 and IB stack. OFED: openibd restart. Reboot. All T05 checks after each step. | yes (no module reload) |
-| T09 RDMA | mlx4_ib loaded. mlx4_0 with 2 ports, ACTIVE, Ethernet. fw_ver. rdma link netdevs. GID table and bond0 IPv4 GID. ibstat. ibv_rc_pingpong (TODO if RDMA_DATAPATH is not 1). | skip |
-| T10 SR-IOV | The mlx4_core.conf of the node: sriov_numvfs 4, 4 VFs (15b3:1004) bound to mlx4_core, VF netdevs, PF correct, T05 checks. TODO if the device has no SR-IOV capability. | skip |
-| T11 module params | modinfo has all options. /sys/module/mlx4_core/parameters shows the node options. No unknown parameter. T05 checks with the options. | module part only |
+Only one virtual machine operates at a time. A second run waits for the first run.
 
-Known result: the in-tree 6.1 mlx4_core does not load with log_num_mgm_entry_size=-10. It accepts only -7..0 or
-7..12 (modprobe gives EINVAL). The value -10 is the OFED 4.9 default. Thus T10 and T11 remove this option for
-`--driver intree`. T11 shows the rejection as a TODO line.
+## Read the results
 
-Environment variables: VM_MEM, CASE_TIMEOUT (default 1800 s), EMU_FAIL_RE, MLX4EMU_PROPS (more ",prop=val" for the
-device), RDMA_DATAPATH=1, QEMU_MODE, HOST_QEMU.
+- `ok` means that the check passed.
+- `not ok` means that the check failed. The lines that start with `#` show the cause.
+- `# TODO` marks a known limit. It does not make the run fail.
+- Exit status 0 means that all checks passed.
+
+The suite also does these checks:
+
+- After each test, it examines the kernel log for warnings and errors.
+- At the end, it examines the emulator log.
+  If the driver used a function that the emulator does not have, the run fails.
+
+The logs of each run are in `work/tests/runs/<date>-<driver>/`.
+
+## Tests
+
+| Test | What it checks |
+|---|---|
+| T01 install | The OFED installation and the DKMS build. Only for `--driver ofed`. |
+| T02 probe | The driver finds and starts the card. |
+| T03 netdevs | The network interfaces eno1 and eno1d1 exist. |
+| T04 ethtool | The ethtool settings. |
+| T05 node network | bond0 operates with eno1 and eno1d1. Ping goes through the card. |
+| T06 failover | bond0 continues to operate when one port goes down. |
+| T07 VXLAN | A VXLAN overlay operates on bond0. |
+| T08 lifecycle | The network operates after a module reload, an openibd restart and a reboot. |
+| T09 RDMA | The RoCE device mlx4_0 has 2 active ports. |
+| T10 SR-IOV | The virtual functions operate with the node module options. |
+| T11 module params | The driver accepts all the node module options. |
+
+## Known results
+
+- The kernel mlx4 driver does not accept `log_num_mgm_entry_size=-10`.
+  It accepts only -7 to 0 or 7 to 12. The value -10 is the OFED 4.9 default.
+  Thus T10 and T11 do not use this option with `--driver intree`.
+- An ISO without patch 0307 fails T03 and T05. eno1 and eno1d1 do not exist, and bond0 has no slaves.
+  This is the failure that the suite must find.
