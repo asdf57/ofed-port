@@ -193,3 +193,8 @@ Tested kernel: Debian bookworm-security linux 6.1.195-1 (ABI 6.1.0-59-amd64). De
 from snapshot.debian.org) FAILS: its headers flip HAVE_BLK_MQ_RDMA_MAP_QUEUES_MAP on, which selects the other
 branch of block/blk-mq-rdma.c ("return blk_mq_map_queues(map)", void since 6.1); 0305 only fixed the
 set->map[0] branch. Lesson: Debian 6.1 point releases can flip configure checks; pin the tested kernel.
+
+## 2026-12-19: target kernel is 6.1.195-1 only
+Backport 0308 (blk-mq-rdma fix for Debian 6.1.192-2) was dropped: on 6.1.195-1 (6.1.0-59)
+HAVE_BLK_MQ_RDMA_MAP_QUEUES_MAP is undefined, so the code it changes is never compiled. 6.1.192-2 is
+not a target. Restore it from commit 6bc5289 if an older 6.1 ever has to be supported.
