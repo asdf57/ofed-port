@@ -6,25 +6,28 @@ up to 5.4. This repo patches 4.9-7.1.0.0 so it builds and installs on Debian 12 
 
 ## Build
 
-Input (put it in this directory): `MLNX_OFED_LINUX-4.9-7.1.0.0-debian10.0-x86_64.tgz`
-(the stock NVIDIA bundle; it carries all sources). Needs only docker.
+Put these in `inputs/` (from NVIDIA, unmodified):
+- `MLNX_OFED_LINUX-4.9-7.1.0.0-debian10.0-x86_64.tgz` (carries every source package)
+- `mft-4.15.1-9-x86_64-deb.tgz` (https://www.mellanox.com/downloads/MFT/mft-4.15.1-9-x86_64-deb.tgz,
+  sha256 dae7f419f8311ee5f4640d3dad2f34b8c45b0386fed7ceb340e9de1829e40ce8)
+- optional: a vendor firmware package (`firmware-nic-*.deb`). It isn't built, only copied to `out/`.
 
-    ./build.sh MLNX_OFED_LINUX-4.9-7.1.0.0-debian10.0-x86_64.tgz
-
-Output in `out/`:
-- `MLNX_OFED_LINUX-4.9-7.1.0.0-bookworm-x86_64.iso` (or the `.tgz`, same content) + `SHA256SUMS`
-- `patched-debs/` the rebuilt packages (for reference; they are already inside the bundle)
-
-MFT (mft + kernel-mft-dkms 4.15.1) is inside the bundle; no separate MFT tgz is needed.
+Then run `./build.sh` (needs only docker, ~3 min). Output in `out/`:
+- `mft-4.15.1-9-bookworm-x86_64-deb.tgz`: stock MFT with the 6.1-patched kernel-mft-dkms
+- `MLNX_OFED_LINUX-4.9-7.1.0.0-bookworm-x86_64.iso`
+- `firmware-nic-*.deb` (if given), `SHA256SUMS`
 
 ## Install on a node (Debian 12, stock linux-image-amd64)
 
     apt-get install -y linux-headers-$(uname -r) gcc make dkms
+    tar -xzf mft-4.15.1-9-bookworm-x86_64-deb.tgz && (cd mft-4.15.1-9-bookworm-x86_64-deb && ./install.sh)
     mount -o ro,loop MLNX_OFED_LINUX-4.9-7.1.0.0-bookworm-x86_64.iso /mnt
     /mnt/mlnxofedinstall --force
     reboot
 
-All kernel modules are built by DKMS on the node, and rebuilt automatically for new Debian kernels.
+The OFED installer removes and reinstalls mft/kernel-mft-dkms itself (same version, from the ISO),
+so the MFT tgz step is optional. All kernel modules are built by DKMS on the node and rebuilt
+automatically for new Debian kernels.
 
 ## What is patched (`patches/`)
 - `mlnx-ofed-kernel-4.9-7.1.0.0/pre-configure`: compat layer and configure checks (5.6 → 6.1 APIs),

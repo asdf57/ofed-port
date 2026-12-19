@@ -148,3 +148,10 @@ DKMS modules are unsigned: fine without Secure Boot; with Secure Boot they need 
 - Fresh Debian 12 VM, stock 6.1.0-59-amd64, gcc/make/dkms only: mount -o ro,loop the ISO,
   ./mlnxofedinstall --force → passed. 7 DKMS packages built on the node; after reboot mlx4 stack,
   ipoib, iser, isert, srp, knem, mst_pci load from updates/dkms; mst start works; libmlx4 (rdma-core).
+
+## 2026-12-19: outputs match the node procedure
+- build.sh reads inputs/ (OFED debian10 tgz + stock MFT 4.15.1-9 tgz + optional vendor firmware deb) and
+  writes out/: MFT tgz (stock, kernel-mft-dkms swapped, same file name since install.sh looks it up by
+  name), OFED ISO, firmware deb passthrough, SHA256SUMS.
+- Fresh stock-6.1 VM, node procedure as written: MFT ./install.sh ok (kernel-mft-dkms built by DKMS),
+  mount ISO + mlnxofedinstall --force ok, reboot: mlx4 stack from updates/dkms, 7 DKMS packages, mst start ok.

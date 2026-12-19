@@ -1,8 +1,8 @@
 #!/bin/bash
 # Runs inside the ofed49-bookworm container (see ../build.sh). Repo is mounted at /r.
-# Usage: inner-build.sh <stock-bundle.tgz (path under /r)> <out-dir (under /r)>
+# Usage: inner-build.sh <stock OFED tgz> <stock MFT tgz> <out-dir> [firmware deb...]   (paths under /r)
 set -euo pipefail
-in=$1; out=$2
+in=$1; mft=$2; out=$3; shift 3
 suffix=bookworm1
 b=/r/build
 work=$(mktemp -d)
@@ -31,13 +31,28 @@ echo "== mstflint (rebuilt for OpenSSL 3)"
 "$b"/build-mstflint-deb.sh "$S" "$work/debs" > "$work/mstflint.log" 2>&1 || { tail -40 "$work/mstflint.log"; exit 1; }
 rm -f "$work"/debs/*-dbgsym_*.deb
 
-echo "== bundle"
+echo "== OFED ISO"
 "$b"/make-bundle.sh "$in" "$work/debs" "$work/bundle"
 name=MLNX_OFED_LINUX-4.9-7.1.0.0-bookworm-x86_64
-( cd "$work/bundle" && tar -czf "$out/$name.tgz" "$name" )
 genisoimage -quiet -r -J -V MLNX_OFED_4.9_BOOKWORM -o "$out/$name.iso" "$work/bundle/$name"
-cp "$work"/debs/*.deb "$out"/ 2>/dev/null || true
-mkdir -p "$out/patched-debs" && mv "$out"/*.deb "$out/patched-debs/"
-( cd "$out" && sha256sum "$name.tgz" "$name.iso" > SHA256SUMS )
+
+echo "== MFT tgz (stock MFT with the patched kernel-mft-dkms)"
+mkdir -p "$work/mft"
+tar -xzf "$mft" -C "$work/mft"
+md=$(ls -d "$work"/mft/mft-*-x86_64-deb)
+mver=$(basename "$md" -x86_64-deb)            # mft-4.15.1-9
+stock_kdeb=$(ls "$md"/SDEBS/kernel-mft-dkms_*_all.deb)
+# install.sh looks the deb up by this exact file name, so keep the name, swap the content
+cp "$work"/debs/kernel-mft-dkms_*.deb "$stock_kdeb"
+mname=${mver}-bookworm-x86_64-deb
+mv "$md" "$work/mft/$mname"
+( cd "$work/mft" && tar -czf "$out/$mname.tgz" "$mname" )
+
+for fw in "$@"; do
+  echo "== firmware passthrough: $(basename "$fw")"
+  cp "$fw" "$out/"
+done
+
+( cd "$out" && sha256sum * > SHA256SUMS )
 rm -rf "$work"
 echo "== done"; ls -la "$out"
