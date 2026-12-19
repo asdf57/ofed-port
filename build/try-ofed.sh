@@ -4,7 +4,7 @@
 set -uo pipefail
 src=$1; kdir=$2; out=$3; jobs=${4:-5}
 rm -rf "$out"; cp -a "$src" "$out"; cd "$out"
-kver=$(make -s -C "$kdir" kernelrelease)
+kver=${KVER:-$(make -s -C "$kdir" kernelrelease)}
 opts=${OFED_OPTS:-$(./ofed_scripts/dkms_ofed "$kver" "$kdir" get-config)}
 echo "kver=$kver opts=$opts"
 ./configure --kernel-version="$kver" --kernel-sources="$kdir" $opts --with-njobs="$jobs" > configure.log 2>&1

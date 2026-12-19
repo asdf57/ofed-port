@@ -1,0 +1,4 @@
+# Build container with Debian bookworm's stock kernel headers (the "standard kernel" target).
+FROM ofed49-bookworm
+USER root
+RUN apt-get update && apt-get install -y --no-install-recommends linux-headers-amd64 && rm -rf /var/lib/apt/lists/*
