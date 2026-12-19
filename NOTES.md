@@ -198,4 +198,4 @@ set->map[0] branch. Lesson: Debian 6.1 point releases can flip configure checks;
 ## 2026-12-19: target kernel is 6.1.195-1 only
 Backport 0308 (blk-mq-rdma fix for Debian 6.1.192-2) was dropped: on 6.1.195-1 (6.1.0-59)
 HAVE_BLK_MQ_RDMA_MAP_QUEUES_MAP is undefined, so the code it changes is never compiled. 6.1.192-2 is
-not a target. Restore it from commit 6bc5289 if an older 6.1 ever has to be supported.
+not a target. Restore it from commit 6b224a9 if an older 6.1 ever has to be supported.
