@@ -139,3 +139,12 @@ no unknown-symbol errors. Installer stopped at rshim-dkms, so MFT/knem/userspace
 Other DKMS packages on 6.1 (first-pass errors): knem OK; kernel-mft 1 (pci_unmap_single);
 rshim 3 (termios helpers); iser 1; srp 3+; isert 249 (iscsi_cmd/iscsi_conn renamed); mlnx-nvme 41+.
 DKMS modules are unsigned: fine without Secure Boot; with Secure Boot they need a MOK-enrolled key.
+
+## 2026-12-19: complete install on stock 6.1, one-step build
+- kernel-mft, rshim, iser, isert, srp ported (patches/<pkg>-<ver>/); mlnx-ofed-kernel pre-configure/0009
+  adds the configure checks they use. NVMe-oF left unported and disabled by default (installer 0003).
+- installer 0004: UPSTREAM_LIBS by default; bundle distro file = skip-distro-check.
+- build.sh: stock debian10 tgz → out/*.iso + *.tgz (docker only, ~4.5 min).
+- Fresh Debian 12 VM, stock 6.1.0-59-amd64, gcc/make/dkms only: mount -o ro,loop the ISO,
+  ./mlnxofedinstall --force → passed. 7 DKMS packages built on the node; after reboot mlx4 stack,
+  ipoib, iser, isert, srp, knem, mst_pci load from updates/dkms; mst start works; libmlx4 (rdma-core).

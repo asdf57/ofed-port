@@ -1,0 +1,45 @@
+# MLNX_OFED 4.9 LTS for Debian 12 (bookworm), ConnectX-3 / ConnectX-3 Pro
+
+MLNX_OFED 5.x dropped mlx4 (ConnectX-3/-3 Pro). 4.9 LTS still has it but only supports kernels
+up to 5.4. This repo patches 4.9-7.1.0.0 so it builds and installs on Debian 12 with Debian's
+**stock kernel (6.1)**; the same patch series also builds on 5.15.
+
+## Build
+
+Input (put it in this directory): `MLNX_OFED_LINUX-4.9-7.1.0.0-debian10.0-x86_64.tgz`
+(the stock NVIDIA bundle; it carries all sources). Needs only docker.
+
+    ./build.sh MLNX_OFED_LINUX-4.9-7.1.0.0-debian10.0-x86_64.tgz
+
+Output in `out/`:
+- `MLNX_OFED_LINUX-4.9-7.1.0.0-bookworm-x86_64.iso` (or the `.tgz`, same content) + `SHA256SUMS`
+- `patched-debs/` the rebuilt packages (for reference; they are already inside the bundle)
+
+MFT (mft + kernel-mft-dkms 4.15.1) is inside the bundle; no separate MFT tgz is needed.
+
+## Install on a node (Debian 12, stock linux-image-amd64)
+
+    apt-get install -y linux-headers-$(uname -r) gcc make dkms
+    mount -o ro,loop MLNX_OFED_LINUX-4.9-7.1.0.0-bookworm-x86_64.iso /mnt
+    /mnt/mlnxofedinstall --force
+    reboot
+
+All kernel modules are built by DKMS on the node, and rebuilt automatically for new Debian kernels.
+
+## What is patched (`patches/`)
+- `mlnx-ofed-kernel-4.9-7.1.0.0/pre-configure`: compat layer and configure checks (5.6 → 6.1 APIs),
+  build fixes, DKMS default = mlx4 stack only (no mlx5)
+- `mlnx-ofed-kernel-4.9-7.1.0.0/backports`: driver source changes (applied after OFED's own backports)
+- `kernel-mft-4.15.1`, `rshim-1.18`, `iser-4.9`, `isert-4.9`, `srp-4.9`: per-package ports
+- `installer`: debian12 package names, mlx4 post-install check, NVMe-oF/nfsrdma/rxe off by default,
+  rdma-core (UPSTREAM_LIBS) userspace by default
+- mstflint 4.14 is rebuilt unchanged against OpenSSL 3
+
+## Not supported
+- mlx5 (ConnectX-4 and newer) is not built
+- NVMe over Fabrics (mlnx-nvme) is not ported; nfsrdma/rdma-rxe are not in the debian10 bundle
+- DKMS modules are unsigned (fine without Secure Boot)
+- Verified in VMs only (no mlx4 hardware in a VM): install, DKMS builds, module load, mst start.
+  SR-IOV VFs, RoCE traffic and mlxconfig on a real CX3 Pro still need a hardware test.
+
+Research log: NOTES.md. Earlier 5.15 state: tag `bookworm-5.15-vm-verified`.
