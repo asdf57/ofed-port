@@ -36,6 +36,27 @@ tail -15 /var/log/mlx4test/ofed-install.log
 expect_grep '[Ii]nstallation (passed|finished) successfully' /var/log/mlx4test/ofed-install.log
 EOF
 
+# The install runs on a node that is up, often over SSH through bond0. The network must
+# continue to operate until the reboot that loads the new driver.
+gcheck "right after the install: bond0 still has its slaves (before the reboot)" <<'EOF'
+cat /var/log/mlx4test/ofed-install.cmd
+echo "before: $(cat /var/log/mlx4test/pre-install-slaves.txt)"
+echo "after:  $(cat /var/log/mlx4test/post-install-slaves.txt)"
+expect_eq "$(cat /var/log/mlx4test/post-install-slaves.txt)" "$(cat /var/log/mlx4test/pre-install-slaves.txt)" "bond0 slaves after the install"
+expect_eq "$(cat /var/log/mlx4test/post-install-carrier.txt)" 1 "bond0 carrier after the install"
+EOF
+
+gcheck "right after the install: ping over bond0 succeeds (before the reboot)" <<'EOF'
+cat /var/log/mlx4test/post-install-ping.txt
+expect_eq "$(cat /var/log/mlx4test/post-install-ping.rc)" 0 "ping exit status"
+EOF
+
+gcheck "the install did not reload the running mlx4 driver (openibd did not start)" <<'EOF'
+if grep -E 'Detected loaded old version|Starting openibd|Starting srp_daemon' /var/log/mlx4test/install-journal.txt; then
+    fail "the install started openibd, which reloads the mlx4 driver under the running bond0"
+fi
+EOF
+
 gcheck "ofed_info -s is MLNX_OFED_LINUX-4.9-7.1.0.0" <<'EOF'
 ofed_info -s | tee /tmp/ofed-info
 expect_grep '^MLNX_OFED_LINUX-4\.9-7\.1\.0\.0' /tmp/ofed-info

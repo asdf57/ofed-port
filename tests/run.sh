@@ -15,6 +15,7 @@
 #   --keep                 the VM stays on after the cases; run.sh waits (with the VM lock) until it stops
 #   --keep-disk            keep the disk overlay of the run
 #   --reinstall            install OFED again even if the cache is current
+#   --install-args ARGS    mlnxofedinstall arguments (default "--force --without-srptools", as in README.md)
 #   --iso PATH             other OFED ISO (default out/MLNX_OFED_LINUX-4.9-7.1.0.0-bookworm-x86_64.iso)
 #   --mft PATH             other MFT archive (default out/mft-4.15.1-9-bookworm-x86_64-deb.tgz)
 #   --qemu container|host  container: custom QEMU in the mlx4emu-qemu image (default if built)
@@ -36,6 +37,7 @@ NO_CARD=0
 KEEP=0
 KEEP_DISK=0
 REINSTALL=0
+INSTALL_ARGS='--force --without-srptools'
 MODPROBE_CONF=''
 MISSING_NETDEVS=0
 ISO=$REPO_DIR/out/MLNX_OFED_LINUX-4.9-7.1.0.0-bookworm-x86_64.iso
@@ -69,6 +71,10 @@ parse_args() {
             --keep) KEEP=1 ;;
             --keep-disk) KEEP_DISK=1 ;;
             --reinstall) REINSTALL=1 ;;
+            --install-args)
+                INSTALL_ARGS=$2
+                shift
+                ;;
             --iso)
                 ISO=$(realpath "$2")
                 shift
@@ -153,6 +159,7 @@ ofed_cache_key() {
         sha256sum "$ISO" "$MFT" | awk '{ print $1 }'
         stat -c %Y "$WORK_DIR/base.qcow2"
         echo "$TOPO"
+        echo "$INSTALL_ARGS"
     } | sha256sum | cut -c1-16
 }
 
@@ -167,7 +174,7 @@ install_ofed_in_guest() {
     if ! guest_copy "$MFT" "$ISO" /var/tmp/ofed/; then
         return 1
     fi
-    guest_run MFT_NAME="$mft_name" ISO_NAME="$iso_name" <<'EOF'
+    guest_run MFT_NAME="$mft_name" ISO_NAME="$iso_name" INSTALL_ARGS="$INSTALL_ARGS" MAC_PEER="$MAC_PEER" <<'EOF'
 set -x
 logs=/var/log/mlx4test
 cd /var/tmp/ofed
@@ -179,8 +186,33 @@ echo $? >"$logs/mft-install.rc"
 mkdir -p /mnt/ofed
 mount -o ro,loop "/var/tmp/ofed/$ISO_NAME" /mnt/ofed
 cd /mnt/ofed
-./mlnxofedinstall --force >"$logs/ofed-install.log" 2>&1
+# The node state before the install, for the post-install checks of T01.
+cat /sys/class/net/bond0/bonding/slaves >"$logs/pre-install-slaves.txt" 2>&1
+install_start=$(date +%s)
+echo "mlnxofedinstall $INSTALL_ARGS" >"$logs/ofed-install.cmd"
+read -r -a install_args <<<"$INSTALL_ARGS"
+./mlnxofedinstall "${install_args[@]}" >"$logs/ofed-install.log" 2>&1
 echo $? >"$logs/ofed-install.rc"
+# The node state right after the install, before the reboot (the network must still operate).
+sleep 5
+cat /sys/class/net/bond0/bonding/slaves >"$logs/post-install-slaves.txt" 2>&1
+cat /sys/class/net/bond0/carrier >"$logs/post-install-carrier.txt" 2>&1
+journalctl --since "@$install_start" --no-pager >"$logs/install-journal.txt" 2>&1
+peer_device=$(ip -o link | awk -v mac="$MAC_PEER" 'tolower($0) ~ mac { sub(":", "", $2); print $2; exit }')
+if [ -n "$peer_device" ]; then
+    ip netns add peer
+    ip link set "$peer_device" netns peer
+    ip -n peer addr add 192.168.77.1/24 dev "$peer_device"
+    ip -n peer link set "$peer_device" up
+    ping -c 5 -W 2 192.168.77.1 >"$logs/post-install-ping.txt" 2>&1
+    echo $? >"$logs/post-install-ping.rc"
+    ip netns del peer
+else
+    echo "peer NIC $MAC_PEER not found" >"$logs/post-install-ping.txt"
+    echo 2 >"$logs/post-install-ping.rc"
+fi
+# The node procedure rebuilds the initramfs after the driver install.
+update-initramfs -u -k all >"$logs/update-initramfs.log" 2>&1
 cp -r /tmp/MLNX_OFED_LINUX*.logs "$logs/"
 cd /
 umount /mnt/ofed

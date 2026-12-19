@@ -49,6 +49,7 @@ Some other examples:
 |---|---|
 | `tests/run.sh --cases 'T05*'` | Run only test T05. |
 | `tests/run.sh --driver ofed --reinstall` | Install the ISO again. |
+| `tests/run.sh --driver ofed --install-args '--force'` | Install with other installer arguments. |
 | `tests/run.sh --driver ofed --iso <file>` | Test a different ISO. |
 | `tests/run.sh --keep` | Keep the virtual machine on after the tests. |
 

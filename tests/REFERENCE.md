@@ -52,8 +52,11 @@ The lock file `work/tests/vm.lock` lets only one virtual machine operate at a ti
 With `--driver ofed`, `run.sh` does the steps of the node installation procedure in the guest:
 
 1. Extract the MFT archive and run `./install.sh`.
-2. Mount the ISO and run `./mlnxofedinstall --force`.
-3. Reboot.
+2. Mount the ISO and run `./mlnxofedinstall --force --without-srptools`.
+   To use other arguments, use `--install-args`.
+3. Record bond0 and send a ping through bond0. T01 checks that the installation did not stop the network.
+4. Run `update-initramfs -u`.
+5. Reboot.
 
 `run.sh` keeps the installed guest disk. It installs again if the ISO, the MFT archive or the base image changes.
 

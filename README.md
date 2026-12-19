@@ -52,12 +52,21 @@ The node must use Debian 12 with the stock kernel 6.1.0-59-amd64.
 4. Mount the ISO file and run the installer:
 
         mount -o ro,loop MLNX_OFED_LINUX-4.9-7.1.0.0-bookworm-x86_64.iso /mnt
-        /mnt/mlnxofedinstall --force
+        /mnt/mlnxofedinstall --force --without-srptools
 
-5. Reboot the node.
+5. Rebuild the initramfs. Then the node loads the OFED modules at boot:
+
+        update-initramfs -u
+
+6. Reboot the node.
 
 Step 3 is optional because the OFED installer removes MFT and installs the same MFT version from the ISO.
 DKMS builds all kernel modules on the node.
+
+> **Caution:** Always use `--without-srptools`. Without it, the installer starts `srp_daemon`, which starts `openibd`.
+> Then `openibd` replaces the running mlx4 driver during the installation. eno1 and eno1d1 go out of bond0
+> and do not come back until the reboot. If you are connected through bond0, you lose the connection.
+> The test T01 checks that bond0 continues to operate after the installation.
 
 > **Caution:** Do not install a different kernel version without a test.
 > Debian kernel updates can change the configure results of OFED.

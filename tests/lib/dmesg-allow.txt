@@ -3,3 +3,7 @@
 
 # host CPU (AMD) SRSO notice printed by every 6.1 kernel under KVM -cpu host; not a driver problem
 Speculative Return Stack Overflow: WARNING: See https://kernel.org/doc/html/latest/admin-guide/hw-vuln/srso.html
+
+# The DKMS modules are not signed (README: Limits). The kernel prints this once, for the first
+# unsigned module. After update-initramfs this is mlx_compat, which the scanner flags as "mlx ... fail".
+(mlx_compat|mlx4_[a-z]+|ib_[a-z]+|knem|mst_pci[a-z]*): module verification failed: signature and/or required key missing - tainting kernel
