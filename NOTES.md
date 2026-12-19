@@ -184,3 +184,6 @@ ethtool -k on the slaves shows tx-udp_tnl-segmentation "off [fixed]". mlx4_en ad
 hw_features only when tunnel_offload_mode == VXLAN (en_netdev.c init_netdev), so Focal never had VXLAN
 offload on these cards (steering falls back to B0, or the firmware lacks the VXLAN offload flag).
 Gap 1 therefore changes nothing vs Focal. log_num_mgm_entry_size=-10 is the driver default.
+Field check 2: ethtool -c on the bond0 mlx4_en slaves matches the driver defaults (adaptive rx on,
+rx 16us/44, tx 16us/16, rate 400000/450000, usecs-low/high 0/128): nobody tunes coalescing, so gap 2
+(ethtool -C rejected on 6.1) doesn't affect these nodes. None of the four gaps apply.
