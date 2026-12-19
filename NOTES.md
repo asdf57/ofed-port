@@ -98,3 +98,25 @@ Not done / open:
 - No CX3 Pro hardware test yet (QEMU cannot emulate mlx4): SR-IOV VFs, RoCE traffic, STEER_FORCE_VLAN.
 - mlx5 not built: a CX4+ card in the same node would lose mlx5_ib (in-tree mlx5_ib vs OFED ib_core).
 - DKMS modules are unsigned (matters only with Secure Boot / module.sig_enforce).
+
+
+## 2026-12-19: scope estimates (storage ULPs, mlx5, kernel 6.1)
+Target hardware: ConnectX-3 Pro, Ethernet only. No CX4+, no storage protocols in use.
+
+Storage ULP DKMS on 5.15.227 (unpatched; first-pass compile errors):
+- iser: 1 (`scsi_cmnd->request`, 5.15 → `scsi_cmd_to_rq()`)
+- srp: 4 (same + `QUEUE_FULL` rename)
+- isert: 161, nearly all one cause (`struct iscsi_cmd` renamed `iscsit_cmd` in 5.14)
+- mlnx-nvme: 20+ (block layer: blk_execute_rq, revalidate_disk, GENHD_FL_UP); likely more after
+- mlnx-nfsrdma, mlnx-rdma-rxe: no debs in the debian10 bundle at all
+
+mlx5 (with our 0001-0006 / 0300-0304 applied, 5.15.227): only 3 distinct compile issues left
+(mmap_sem in hw/mlx5/main_exp.c, proc_ops in mlx5 crdump.c, undeclared `port` in en_main.c
+tunnel features check); link/modpost not yet reached. Eswitch/switchdev stays off on 5.6+.
+
+mlx4 stack with our patches vs 6.1.195 (minimal config): 553 errors, ~480 of them from three compat
+headers (kref.h 280, sched/mm.h 141, addrconf.h 57) redefining what 6.1 already has; ~70 real driver
+API changes (mlx4_en netdev, ipoib, uaccess, crdump, en_tx).
+
+Kernel sources: kernel.ubuntu.com/mainline v5.15.227 debs exist (linux-image-unsigned, gcc 11.4 jammy,
+headers need libc6>=2.34 + libssl3, so installable on bookworm). Upstream 5.15 is EOL (5.15.227 final).
